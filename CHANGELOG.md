@@ -4,6 +4,7 @@
 
 ### Features
 
+* Add `aws_kms_key` and `gcp_kms_key` attributes to the `buildkite_signed_pipeline_steps` data source, letting it sign pipeline steps via AWS KMS (ECC_NIST_P256/ES256) or GCP KMS (6 algorithms, ES256/ES384/RS256/RS512/PS256/PS512) signing keys.
 * Add preview Releases registration resources: `buildkite_deployment_artifact`, `buildkite_target`, `buildkite_component`, and `buildkite_component_instance`, with UUID import, in-place renaming, archive-on-destroy, and explicit opt-in restoration of matching archived registrations. Buildkite Releases is a preview feature and is not yet generally available.
 * FODA-2268: Add independent `allowed_browser_ip_entries` management to `buildkite_organization`, including tuple descriptions, import and explicit clearing. Requires the Browser IP Allowlist feature to be enabled for the organization.
 * Add the `buildkite_cluster_agent_image` resource.
