@@ -858,7 +858,7 @@ data "buildkite_signed_pipeline_steps" "kms" {
 			},
 			Steps: []resource.TestStep{{
 				Config:      config(fmt.Sprintf("gcp_kms_key = %q", keyName)),
-				ExpectError: regexp.MustCompile(`public key response failed\s+CRC32C verification`),
+				ExpectError: regexp.MustCompile(`public key response\s+from Google Cloud KMS\s+failed\s+CRC32C verification`),
 			}},
 		})
 	})
@@ -917,7 +917,7 @@ data "buildkite_signed_pipeline_steps" "kms" {
 			},
 			Steps: []resource.TestStep{{
 				Config:      config(fmt.Sprintf("gcp_kms_key = %q", keyName)),
-				ExpectError: regexp.MustCompile(`Google Cloud KMS signed with`),
+				ExpectError: regexp.MustCompile(`unexpected signing key`),
 			}},
 		})
 	})

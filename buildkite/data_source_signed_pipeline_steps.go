@@ -543,7 +543,7 @@ func newGCPKMSSigningKey(ctx context.Context, client *gcpKMS.KeyManagementClient
 		return nil, fmt.Errorf("getting public key for %q: %w", keyName, err)
 	}
 	if key.PemCrc32C != nil && key.PemCrc32C.Value != int64(crc32.Checksum([]byte(key.Pem), crcTable)) {
-		return nil, fmt.Errorf("Google Cloud KMS public key response failed CRC32C verification")
+		return nil, fmt.Errorf("public key response from Google Cloud KMS failed CRC32C verification")
 	}
 	var alg jwa.SignatureAlgorithm
 	switch key.Algorithm {
@@ -600,11 +600,11 @@ func newGCPKMSSigningKey(ctx context.Context, client *gcpKMS.KeyManagementClient
 				return nil, fmt.Errorf("signing with Google Cloud KMS: %w", err)
 			}
 			if result.Name != keyName {
-				return nil, fmt.Errorf("Google Cloud KMS signed with %q, expected %q", result.Name, keyName)
+				return nil, fmt.Errorf("unexpected signing key: Google Cloud KMS signed with %q, expected %q", result.Name, keyName)
 			}
 			if !result.VerifiedDigestCrc32C || result.SignatureCrc32C == nil ||
 				result.SignatureCrc32C.Value != int64(crc32.Checksum(result.Signature, crcTable)) {
-				return nil, fmt.Errorf("Google Cloud KMS signing response failed CRC32C verification")
+				return nil, fmt.Errorf("signing response from Google Cloud KMS failed CRC32C verification")
 			}
 			return result.Signature, nil
 		},
