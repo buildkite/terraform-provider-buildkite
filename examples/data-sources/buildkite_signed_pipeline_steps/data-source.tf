@@ -42,3 +42,39 @@ resource "buildkite_pipeline" "signed-pipeline" {
   repository = "git@github.com:my-org/my-repo.git"
   steps      = data.buildkite_signed_pipeline_steps.signed-steps.steps
 }
+
+# AWS KMS
+data "buildkite_signed_pipeline_steps" "signed-steps-aws-kms" {
+  repository  = "git@github.com:my-org/my-repo.git"
+  aws_kms_key = "alias/buildkite-pipeline-signing"
+
+  unsigned_steps = <<YAML
+steps:
+- label: ":pipeline:"
+  command: buildkite-agent pipeline upload
+YAML
+}
+
+resource "buildkite_pipeline" "signed-pipeline-aws-kms" {
+  name       = "my-signed-pipeline"
+  repository = "git@github.com:my-org/my-repo.git"
+  steps      = data.buildkite_signed_pipeline_steps.signed-steps-aws-kms.steps
+}
+
+# Google Cloud KMS
+data "buildkite_signed_pipeline_steps" "signed-steps-gcp-kms" {
+  repository  = "git@github.com:my-org/my-repo.git"
+  gcp_kms_key = "projects/my-project/locations/global/keyRings/buildkite/cryptoKeys/pipeline-signing/cryptoKeyVersions/1"
+
+  unsigned_steps = <<YAML
+steps:
+- label: ":pipeline:"
+  command: buildkite-agent pipeline upload
+YAML
+}
+
+resource "buildkite_pipeline" "signed-pipeline-gcp-kms" {
+  name       = "my-signed-pipeline"
+  repository = "git@github.com:my-org/my-repo.git"
+  steps      = data.buildkite_signed_pipeline_steps.signed-steps-gcp-kms.steps
+}

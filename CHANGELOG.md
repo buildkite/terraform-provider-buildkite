@@ -2,6 +2,10 @@
 
 ## [1.51.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.50.0...v1.51.0)
 
+### Features
+
+* Add `aws_kms_key` and `gcp_kms_key` attributes to the `buildkite_signed_pipeline_steps` data source, letting it sign pipeline steps via AWS KMS (ECC_NIST_P256/ES256) or GCP KMS (6 algorithms, ES256/ES384/RS256/RS512/PS256/PS512) signing keys.
+
 ### Changed
 
 * Replace the preview Releases `buildkite_target`, `buildkite_component` and `buildkite_component_instance` resources with `buildkite_release_resource`, which registers one deployed thing with its Deployable and labels at the Releases `/releases/resources` API. The three old resources are removed. To move existing registrations, import each Resource by UUID into `buildkite_release_resource` and drop the old resources from state with `removed` blocks and `lifecycle { destroy = false }`. Buildkite Releases is a preview feature and is not yet generally available.
