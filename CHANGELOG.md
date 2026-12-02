@@ -16,6 +16,10 @@
 
 * Update resource grant documentation to include `cluster` and `team`.
 
+* SUP-9011: Stop `buildkite_pipeline` updates from briefly switching a pipeline with a custom `slug` to the slug generated from its name. Jobs started in that window kept the generated `BUILDKITE_PIPELINE_SLUG` for their whole run. With a custom `slug`, the name is now sent in the same request as the slug.
+
+* Plan no change when a custom `slug` is removed from `buildkite_pipeline` without renaming it. The API keeps the current slug and only generates a new one from the `name` when the name changes, so the plan no longer shows the slug as `(known after apply)`.
+
 * SUP-8858: Validate that pipeline comment commands are single non-empty words without whitespace, rejecting values such as `/bk review` before apply instead of producing an inconsistent result after apply.
 
 * Return every portal from the `buildkite_portals` data source. It read only the first page of the paginated list endpoint, so organizations with more than 30 portals got the first 30. Pages are now followed through the `Link` header, 100 at a time.
