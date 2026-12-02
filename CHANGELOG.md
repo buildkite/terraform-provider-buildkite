@@ -2,27 +2,72 @@
 
 ## Unreleased
 
+## [1.49.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.48.1...v1.49.0)
+
 ### Features
 
 * Add preview Releases registration resources: `buildkite_deployment_artifact`, `buildkite_target`, `buildkite_component`, and `buildkite_component_instance`, with UUID import, in-place renaming, archive-on-destroy, and explicit opt-in restoration of matching archived registrations. Buildkite Releases is a preview feature and is not yet generally available.
-* FODA-2268: Add independent `allowed_browser_ip_entries` management to `buildkite_organization`, including tuple descriptions, import and explicit clearing. Requires the Browser IP Allowlist feature to be enabled for the organization.
-* Add the `buildkite_cluster_agent_image` resource.
-* SUP-2651: Add the `buildkite_cluster_agent_image` data source to look up custom hosted agent images by ID or name within a cluster.
-* FODA-2185: Add the `buildkite_workload_identity` resource to manage workload identities, which exchange OIDC tokens from trusted issuers for Buildkite API access tokens, including their claims, claim conditions, token scopes, and resource grants.
 
 ### Fixed
 
-* Show the API's validation message for workload identity requests that return HTTP 422.
+* Stop printing `buildkite_pipeline.webhook_url` in plans for in-place updates. Since 1.42.1 every update planned it as `(known after apply)`, so `terraform plan` showed the current URL, which can be used to trigger builds. The URL is now kept from state unless `repository` changes, and is still planned as unknown when the refreshing token cannot see it.
 
-* Update resource grant documentation to include `cluster` and `team`.
+### Dependencies
+
+* Update `github.com/buildkite/go-pipeline` to v0.19.0 and `github.com/hashicorp/terraform-plugin-sdk/v2` to v2.41.1, along with indirect Go module updates.
+* Update GoReleaser to v2.20.3.
+* Update the `docker-compose` Buildkite plugin to v5.17.0, the `ossf-scorecard` plugin to v1.2.0, and the acceptance-test project's Buildkite provider to v1.48.0.
+
+## [1.48.1](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.48.0...v1.48.1)
+
+### Fixed
+
+* Show the API's validation message for `buildkite_workload_identity` requests that return HTTP 422. Other API response bodies stay out of error messages.
+* Update `buildkite_workload_identity` resource grant documentation to include `cluster` and `team`.
+
+### Internal
+
+* Sweep orphaned acceptance-test resources before acceptance runs, run isolated admin and non-admin acceptance tests concurrently, and set explicit organization API settings baselines in tests.
+
+## [1.48.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.47.0...v1.48.0)
+
+### Features
+
+* FODA-2185: Add the `buildkite_workload_identity` resource to manage workload identities, which exchange OIDC tokens from trusted issuers for Buildkite API access tokens, including their claims, claim conditions, token scopes, and resource grants.
+* FODA-2268: Add `allowed_browser_ip_entries` to `buildkite_organization` to store a browser IP allowlist with descriptions, independent of the API and agent allowlists, including import and explicit clearing. Buildkite does not enforce this list yet, so setting it has no effect on browser access. Updating or clearing it requires the Browser IP Allowlist feature to be enabled for the organization.
+
+### Fixed
 
 * SUP-8858: Validate that pipeline comment commands are single non-empty words without whitespace, rejecting values such as `/bk review` before apply instead of producing an inconsistent result after apply.
+* Leave REST API response bodies out of error messages, because they may contain sensitive details.
+
+### Dependencies
+
+* Update the Go toolchain to v1.27.4, Terraform in the development image to 1.17, and GoReleaser to v2.20.2.
+* Update the acceptance-test project's Buildkite provider to v1.47.0.
+
+## [1.47.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.46.0...v1.47.0)
+
+### Features
+
+* Add the `buildkite_cluster_agent_image` resource to manage custom agent images for Linux hosted agents, with import by ID or name.
+* SUP-2651: Add the `buildkite_cluster_agent_image` data source to look up custom hosted agent images by ID or name within a cluster.
+
+### Fixed
 
 * Return every portal from the `buildkite_portals` data source. It read only the first page of the paginated list endpoint, so organizations with more than 30 portals got the first 30. Pages are now followed through the `Link` header, 100 at a time.
-
 * Clear `description` and `allowed_ip_addresses` on `buildkite_portal` when they are removed from configuration, instead of failing the apply with an inconsistent result while the portal keeps the old values.
+* Fix `buildkite_pipeline` default team lookup for pipelines with more than one page of teams, which queried later pages with the wrong pipeline slug.
+* Report the API's error when refreshing `buildkite_cluster`, `buildkite_pipeline` or `buildkite_cluster_secret` fails, instead of replacing it with a generic timeout.
 
-* Stop printing `buildkite_pipeline.webhook_url` in plans for in-place updates. Since 1.42.1 every update planned it as `(known after apply)`, so `terraform plan` showed the current URL, which can be used to trigger builds. The URL is now kept from state unless `repository` changes, and is still planned as unknown when the refreshing token cannot see it.
+### Dependencies
+
+* Update `golang.org/x/sync` to v0.25.0, GoReleaser to v2.20.0, and the `golang:1.27.3` image digest.
+* Update the `aws-assume-role-with-web-identity` Buildkite plugin to v1.8.2 and the acceptance-test project's Buildkite provider to v1.46.0.
+
+### Internal
+
+* Restore non-admin acceptance tests with expanded coverage, use retry-aware acceptance clients, and give each retried create, update or delete step one shared deadline.
 
 ## [1.46.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.45.0...v1.46.0)
 
