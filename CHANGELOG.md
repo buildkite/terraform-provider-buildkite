@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+* SUP-9011: Stop `buildkite_pipeline` updates from briefly switching a pipeline with a custom `slug` to the slug generated from its name. Jobs started in that window kept the generated `BUILDKITE_PIPELINE_SLUG` for their whole run. With a custom `slug`, the name is now sent in the same request as the slug.
+* Plan no change when a custom `slug` is removed from `buildkite_pipeline` without renaming it. The API keeps the current slug and only generates a new one from the `name` when the name changes, so the plan no longer shows the slug as `(known after apply)`.
+
 ## [1.49.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.48.1...v1.49.0)
 
 ### Features
@@ -37,10 +42,6 @@
 * FODA-2268: Add `allowed_browser_ip_entries` to `buildkite_organization`. This feature is still in progress.
 
 ### Fixed
-
-* SUP-9011: Stop `buildkite_pipeline` updates from briefly switching a pipeline with a custom `slug` to the slug generated from its name. Jobs started in that window kept the generated `BUILDKITE_PIPELINE_SLUG` for their whole run. With a custom `slug`, the name is now sent in the same request as the slug.
-
-* Plan no change when a custom `slug` is removed from `buildkite_pipeline` without renaming it. The API keeps the current slug and only generates a new one from the `name` when the name changes, so the plan no longer shows the slug as `(known after apply)`.
 
 * SUP-8858: Validate that pipeline comment commands are single non-empty words without whitespace, rejecting values such as `/bk review` before apply instead of producing an inconsistent result after apply.
 * Leave REST API response bodies out of error messages, because they may contain sensitive details.
