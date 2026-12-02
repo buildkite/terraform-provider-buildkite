@@ -27,7 +27,7 @@
 
 ### Internal
 
-* Sweep orphaned acceptance-test resources before acceptance runs, run isolated admin and non-admin acceptance tests concurrently, and set explicit organization API settings baselines in tests.
+* Sweep orphaned acceptance-test resources after acceptance runs, run isolated admin and non-admin acceptance tests concurrently, and set explicit organization API settings baselines in tests.
 
 ## [1.48.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.47.0...v1.48.0)
 
