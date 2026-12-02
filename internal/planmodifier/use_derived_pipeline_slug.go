@@ -2,7 +2,6 @@ package planmodifier
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -22,49 +21,27 @@ func (useDerivedPipelineSlugModifier) MarkdownDescription(context.Context) strin
 }
 
 // PlanModifyString implements planmodifier.String.
+//
+// Without a configured slug, the API generates one from the name only when the name changes. It
+// keeps the current slug otherwise, including a custom slug that was removed from configuration.
 func (m useDerivedPipelineSlugModifier) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	// Do nothing if there is no state value (new resource creation)
-	if req.StateValue.IsNull() {
+	// Nothing to keep on create, and a configured slug is planned as configured
+	if req.StateValue.IsNull() || !req.ConfigValue.IsNull() {
 		return
 	}
 
-	// Retrieve slugSource from private state
-	privateSlugSource, _ := req.Private.GetKey(ctx, "slugSource")
-
-	var slugSource map[string]interface{}
-	if err := json.Unmarshal(privateSlugSource, &slugSource); err != nil {
-		// Return unknown if slugSource missing from private state AND not user-defined
-		if req.ConfigValue.IsNull() {
-			resp.PlanValue = types.StringUnknown()
-		}
-		return
-	}
-	slugSourceVal := slugSource["source"].(string)
-
-	// Retrieve name from state, plan
-	var planValueName, stateValueName string
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("name"), &stateValueName)...)
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("name"), &planValueName)...)
-
+	var planName, stateName types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("name"), &planName)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("name"), &stateName)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	// Check if slug is user-provided attribute
-	if req.ConfigValue.IsNull() {
-		// Return unknown if slug not defined and previous slug source not API (re-generate slug from API)
-		if slugSourceVal != "api" {
-			resp.PlanValue = types.StringUnknown()
-			return
-		}
-		// Return unknown if pipeline name is changing (re-generate slug from API)
-		if planValueName != stateValueName {
-			resp.PlanValue = types.StringUnknown()
-			return
-		}
-		// API-derived slug with unchanged name: preserve state value
+	if planName.Equal(stateName) {
 		resp.PlanValue = req.StateValue
+		return
 	}
+	resp.PlanValue = types.StringUnknown()
 }
 
 func UseDerivedPipelineSlug() planmodifier.String {

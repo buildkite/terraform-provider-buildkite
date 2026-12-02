@@ -952,6 +952,33 @@ func TestAccBuildkitePipelineResource(t *testing.T) {
 						resource.TestCheckResourceAttr("buildkite_pipeline.pipeline", "steps", defaultSteps),
 					),
 				},
+				{
+					// A rename keeps the configured slug, and the new name reaches the API with it
+					Config: fmt.Sprintf(`
+						resource "buildkite_pipeline" "pipeline" {
+							name = "%s-renamed"
+							slug = "%s"
+							repository = "https://github.com/buildkite/terraform-provider-buildkite.git"
+						}
+					`, pipelineName, slugName),
+					Check: resource.ComposeAggregateTestCheckFunc(
+						func(s *terraform.State) error {
+							resp, err := getPipeline(context.Background(), genqlientGraphql, fmt.Sprintf("%s/%s", getenv("BUILDKITE_ORGANIZATION_SLUG"), slugName))
+							if err != nil {
+								return err
+							}
+							if resp.Pipeline.Id != pipeline.Id {
+								return fmt.Errorf("Pipelines do not match: %s %s", pipeline.Id, resp.Pipeline.Id)
+							}
+							if want := pipelineName + "-renamed"; resp.Pipeline.Name != want {
+								return fmt.Errorf("API name = %q, want %q", resp.Pipeline.Name, want)
+							}
+							return nil
+						},
+						resource.TestCheckResourceAttr("buildkite_pipeline.pipeline", "name", pipelineName+"-renamed"),
+						resource.TestCheckResourceAttr("buildkite_pipeline.pipeline", "slug", slugName),
+					),
+				},
 			},
 		})
 	})
@@ -989,9 +1016,27 @@ func TestAccBuildkitePipelineResource(t *testing.T) {
 					),
 				},
 				{
+					// The API only generates a slug when the name changes, so removing the custom slug
+					// keeps it, and the plan has to say so rather than promise a new one
 					Config: fmt.Sprintf(`
 						resource "buildkite_pipeline" "pipeline" {
 							name = "%s"
+							repository = "https://github.com/buildkite/terraform-provider-buildkite.git"
+						}
+					`, pipelineName),
+					ConfigPlanChecks: resource.ConfigPlanChecks{
+						PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+					},
+					Check: resource.ComposeAggregateTestCheckFunc(
+						resource.TestCheckResourceAttr("buildkite_pipeline.pipeline", "name", pipelineName),
+						resource.TestCheckResourceAttr("buildkite_pipeline.pipeline", "slug", slugName),
+					),
+				},
+				{
+					// A rename without a custom slug generates the slug from the new name
+					Config: fmt.Sprintf(`
+						resource "buildkite_pipeline" "pipeline" {
+							name = "%s Renamed"
 							repository = "https://github.com/buildkite/terraform-provider-buildkite.git"
 						}
 					`, pipelineName),
@@ -1004,8 +1049,8 @@ func TestAccBuildkitePipelineResource(t *testing.T) {
 							}
 							return nil
 						},
-						resource.TestCheckResourceAttr("buildkite_pipeline.pipeline", "name", pipelineName),
-						resource.TestCheckResourceAttr("buildkite_pipeline.pipeline", "slug", fmt.Sprintf("%s-test-pipeline", strings.ToLower(pipelineId))),
+						resource.TestCheckResourceAttr("buildkite_pipeline.pipeline", "name", pipelineName+" Renamed"),
+						resource.TestCheckResourceAttr("buildkite_pipeline.pipeline", "slug", fmt.Sprintf("%s-test-pipeline-renamed", strings.ToLower(pipelineId))),
 						resource.TestCheckResourceAttr("buildkite_pipeline.pipeline", "steps", defaultSteps),
 					),
 				},
@@ -2834,6 +2879,135 @@ func TestPipelineUpdateRemovesTheDefaultTeamByThePostRenameSlug(t *testing.T) {
 	}
 }
 
+// SUP-9011: pipelineUpdate can generate the slug from any name it is sent, so with a custom slug
+// the name has to go to REST together with the slug. Sending it to pipelineUpdate as well puts the
+// pipeline on the generated slug until the REST call restores it, and a job accepted in between
+// keeps the wrong BUILDKITE_PIPELINE_SLUG. The slug ends up right either way, so only the
+// requests show the difference.
+func TestPipelineUpdateSendsTheNameWithTheCustomSlug(t *testing.T) {
+	t.Parallel()
+
+	const (
+		priorName  = "original--pipeline"
+		customSlug = "original--pipeline"
+	)
+
+	tests := []struct {
+		name        string
+		plannedName string
+		slug        tftypes.Value
+		// The name each request carries, or "" when it must not carry one.
+		wantGraphQLName string
+		wantRESTName    string
+	}{
+		{
+			name:         "custom slug without a rename",
+			plannedName:  priorName,
+			slug:         tftypes.NewValue(tftypes.String, customSlug),
+			wantRESTName: priorName,
+		},
+		{
+			name:         "custom slug with a rename",
+			plannedName:  "renamed--pipeline",
+			slug:         tftypes.NewValue(tftypes.String, customSlug),
+			wantRESTName: "renamed--pipeline",
+		},
+		{
+			// Without a custom slug the API generates it from the name, so there is nothing to keep.
+			name:            "rename without a custom slug",
+			plannedName:     "renamed--pipeline",
+			slug:            tftypes.NewValue(tftypes.String, nil),
+			wantGraphQLName: "renamed--pipeline",
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			server, _, bodies := newRecordingRetryStub(t,
+				stubResponse{status: http.StatusOK, body: fmt.Sprintf(`{"data":{"pipelineUpdate":{"pipeline":{
+					"id": "pipeline-id", "pipelineUuid": "pipeline-uuid", "name": %q, "slug": %q,
+					"defaultBranch": "main", "description": "", "archived": false,
+					"repository": {"url": "git@github.com:org/repo.git"}, "steps": {"yaml": "steps: []"},
+					"tags": [], "teams": {"edges": []}
+				}}}}`, priorName, customSlug)},
+				stubResponse{status: http.StatusOK, body: fmt.Sprintf(`{"slug":%q}`, customSlug)},
+			)
+			defer server.Close()
+
+			p := &pipelineResource{client: newRetryTestClient(t, server.URL, 0, time.Millisecond)}
+
+			ctx := t.Context()
+			schema := resourceSchema(ctx, t, p)
+
+			prior := nullObjectWith(ctx, t, schema.Type(), map[string]tftypes.Value{
+				"id":         tftypes.NewValue(tftypes.String, "pipeline-id"),
+				"name":       tftypes.NewValue(tftypes.String, priorName),
+				"slug":       tftypes.NewValue(tftypes.String, customSlug),
+				"repository": tftypes.NewValue(tftypes.String, "git@github.com:org/repo.git"),
+				"steps":      tftypes.NewValue(tftypes.String, "steps: []"),
+				"archived":   tftypes.NewValue(tftypes.Bool, false),
+			})
+			planned := nullObjectWith(ctx, t, schema.Type(), map[string]tftypes.Value{
+				"id":         tftypes.NewValue(tftypes.String, "pipeline-id"),
+				"name":       tftypes.NewValue(tftypes.String, testCase.plannedName),
+				"slug":       testCase.slug,
+				"repository": tftypes.NewValue(tftypes.String, "git@github.com:org/repo.git"),
+				"steps":      tftypes.NewValue(tftypes.String, "steps: []"),
+				"archived":   tftypes.NewValue(tftypes.Bool, false),
+			})
+
+			req := fwresource.UpdateRequest{
+				Plan:   tfsdk.Plan{Schema: schema, Raw: planned},
+				State:  tfsdk.State{Schema: schema, Raw: prior},
+				Config: tfsdk.Config{Schema: schema, Raw: planned},
+			}
+			resp := fwresource.UpdateResponse{State: tfsdk.State{Schema: schema, Raw: prior}}
+
+			p.Update(ctx, req, &resp)
+
+			var graphQLName, restName string
+			var sawGraphQL, sawREST bool
+			for _, recorded := range bodies() {
+				path, body, _ := strings.Cut(recorded, " ")
+				if strings.Contains(body, "updatePipeline") {
+					sawGraphQL = true
+					var request struct {
+						Variables struct {
+							Input map[string]any `json:"input"`
+						} `json:"variables"`
+					}
+					if err := json.Unmarshal([]byte(body), &request); err != nil {
+						t.Fatalf("Decoding the pipelineUpdate request: %v", err)
+					}
+					graphQLName, _ = request.Variables.Input["name"].(string)
+				} else if strings.HasPrefix(path, "/v2/organizations/") {
+					sawREST = true
+					var request map[string]any
+					if err := json.Unmarshal([]byte(body), &request); err != nil {
+						t.Fatalf("Decoding the REST request: %v", err)
+					}
+					restName, _ = request["name"].(string)
+				}
+			}
+
+			if !sawGraphQL {
+				t.Fatalf("No pipelineUpdate request was made; bodies were %v", bodies())
+			}
+			if graphQLName != testCase.wantGraphQLName {
+				t.Errorf("pipelineUpdate sent name %q, want %q", graphQLName, testCase.wantGraphQLName)
+			}
+			if sawREST != (testCase.wantRESTName != "") {
+				t.Errorf("REST request made = %v, want %v; bodies were %v", sawREST, testCase.wantRESTName != "", bodies())
+			}
+			if restName != testCase.wantRESTName {
+				t.Errorf("REST request sent name %q, want %q", restName, testCase.wantRESTName)
+			}
+		})
+	}
+}
+
 // Regression test: the initial pipeline read only fetches the first 5 teams (PipelineFields'
 // teams(first: 5)). When the configured default_team_id isn't among those first 5 and the
 // pipeline has more teams, Read pages forward with getPipelineTeams - which previously queried
@@ -3071,8 +3245,10 @@ func TestPipelineUpdatePersistsStateWhenALaterStepFails(t *testing.T) {
 	)
 
 	// The pipelineUpdate mutation, which every case below needs to succeed before it can fail at
-	// something later.
-	mutationApplied := stubResponse{status: http.StatusOK, body: fmt.Sprintf(`{"data":{"pipelineUpdate":{"pipeline":{
+	// something later. It renames the pipeline only when it is sent the name, which it is not when
+	// a custom slug is configured.
+	mutationApplied := func(name string) stubResponse {
+		return stubResponse{status: http.StatusOK, body: fmt.Sprintf(`{"data":{"pipelineUpdate":{"pipeline":{
 		"id": "pipeline-id",
 		"pipelineUuid": "pipeline-uuid",
 		"name": %q,
@@ -3083,7 +3259,8 @@ func TestPipelineUpdatePersistsStateWhenALaterStepFails(t *testing.T) {
 		"steps": {"yaml": "steps: []"},
 		"tags": [],
 		"teams": {"edges": []}
-	}}}}`, updatedName, apiSlug)}
+	}}}}`, name, apiSlug)}
+	}
 
 	tests := []struct {
 		name string
@@ -3095,6 +3272,8 @@ func TestPipelineUpdatePersistsStateWhenALaterStepFails(t *testing.T) {
 		failure       stubResponse
 		wantErr       string
 		wantSlug      string
+		// The name the pipeline has after the failure, when it is not the planned name.
+		wantName string
 	}{
 		{
 			// A default team in state and none in the plan sends Update into findAndRemoveTeam, which
@@ -3144,9 +3323,10 @@ func TestPipelineUpdatePersistsStateWhenALaterStepFails(t *testing.T) {
 			plan:    map[string]tftypes.Value{"slug": tftypes.NewValue(tftypes.String, chosenSlug)},
 			config:  map[string]tftypes.Value{"slug": tftypes.NewValue(tftypes.String, chosenSlug)},
 			failure: stubResponse{status: http.StatusInternalServerError, body: `{"message":"rename failed"}`},
-			wantErr: "Unable to set pipeline slug from REST",
-			// The rename did not apply, so the pipeline still answers to the slug the mutation returned.
+			wantErr: "Unable to set pipeline name and slug from REST",
+			// The rename did not apply, so the pipeline still has the name and slug the mutation returned.
 			wantSlug: apiSlug,
+			wantName: priorName,
 		},
 		{
 			// The rename applies and a later step fails, which is the only case where the chosen slug
@@ -3166,7 +3346,17 @@ func TestPipelineUpdatePersistsStateWhenALaterStepFails(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			responses := append([]stubResponse{mutationApplied}, testCase.beforeFailure...)
+			// With a custom slug the name only goes to REST, so the mutation leaves it unchanged.
+			mutationName := updatedName
+			if _, ok := testCase.config["slug"]; ok {
+				mutationName = priorName
+			}
+			wantName := updatedName
+			if testCase.wantName != "" {
+				wantName = testCase.wantName
+			}
+
+			responses := append([]stubResponse{mutationApplied(mutationName)}, testCase.beforeFailure...)
 			server, requests := newRetryStub(t, append(responses, testCase.failure)...)
 			defer server.Close()
 
@@ -3222,8 +3412,8 @@ func TestPipelineUpdatePersistsStateWhenALaterStepFails(t *testing.T) {
 			if diags := resp.State.Get(ctx, &persisted); diags.HasError() {
 				t.Fatalf("Reading the persisted state = %v", diags)
 			}
-			if got := persisted.Name.ValueString(); got != updatedName {
-				t.Errorf("Persisted name = %q, want %q: the mutation applied, so dropping it leaves Terraform planning the same change again", got, updatedName)
+			if got := persisted.Name.ValueString(); got != wantName {
+				t.Errorf("Persisted name = %q, want %q: recording a rename that did not apply, or dropping one that did, leaves state wrong", got, wantName)
 			}
 			if got := persisted.Slug.ValueString(); got != testCase.wantSlug {
 				t.Errorf("Persisted slug = %q, want %q", got, testCase.wantSlug)
