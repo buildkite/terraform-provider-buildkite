@@ -311,7 +311,6 @@ func (p *pipelineResource) Create(ctx context.Context, req resource.CreateReques
 	state.DefaultTeamId = plan.DefaultTeamId
 
 	useSlugValue := response.PipelineCreate.Pipeline.Slug
-	resp.Diagnostics.Append(resp.Private.SetKey(ctx, "slugSource", []byte(`{"source": "api"}`))...)
 
 	// The pipeline exists from here on, so every path out has to record it. Returning without
 	// setting state would leave it running in Buildkite with nothing in state pointing at it, and
@@ -324,7 +323,7 @@ func (p *pipelineResource) Create(ctx context.Context, req resource.CreateReques
 	}()
 
 	if len(plan.Slug.ValueString()) > 0 {
-		pipelineExtraInfo, err := updatePipelineSlug(ctx, response.PipelineCreate.Pipeline.Slug, plan.Slug.ValueString(), p.client, timeouts)
+		pipelineExtraInfo, err := updatePipelineSlug(ctx, response.PipelineCreate.Pipeline.Slug, plan.Slug.ValueString(), "", p.client, timeouts)
 		if err != nil {
 			resp.Diagnostics.AddError("Unable to set pipeline slug from REST", err.Error())
 			return
@@ -332,7 +331,6 @@ func (p *pipelineResource) Create(ctx context.Context, req resource.CreateReques
 		useSlugValue = plan.Slug.ValueString()
 
 		updatePipelineResourceExtraInfo(&state, &pipelineExtraInfo)
-		resp.Diagnostics.Append(resp.Private.SetKey(ctx, "slugSource", []byte(`{"source": "user"}`))...)
 	}
 
 	if plan.ProviderSettings != nil {
@@ -801,7 +799,7 @@ func (*pipelineResource) Schema(ctx context.Context, req resource.SchemaRequest,
 			"slug": schema.StringAttribute{
 				Computed:            true,
 				Optional:            true,
-				MarkdownDescription: "A custom identifier for the pipeline. If provided, this slug will be used as the pipeline's URL path instead of automatically converting the pipeline name. If not provided, the slug will be [derived](https://buildkite.com/docs/apis/graphql/cookbooks/pipelines#create-a-pipeline-deriving-a-pipeline-slug-from-the-pipelines-name) from the pipeline `name`.",
+				MarkdownDescription: "A custom identifier for the pipeline. If provided, this slug will be used as the pipeline's URL path instead of automatically converting the pipeline name. If not provided, the slug will be [derived](https://buildkite.com/docs/apis/graphql/cookbooks/pipelines#create-a-pipeline-deriving-a-pipeline-slug-from-the-pipelines-name) from the pipeline `name`. Removing a custom slug from the configuration keeps it until the pipeline `name` changes.",
 				Validators: []validator.String{
 					stringvalidator.LengthBetween(1, 100),
 					stringvalidator.RegexMatches(
@@ -1411,7 +1409,6 @@ func (p *pipelineResource) Update(ctx context.Context, req resource.UpdateReques
 		MaximumTimeoutInMinutes:              maxTimeoutInMinutes,
 		Description:                          plan.Description.ValueString(),
 		Id:                                   plan.Id.ValueString(),
-		Name:                                 plan.Name.ValueString(),
 		PipelineTemplateId:                   plan.PipelineTemplateId.ValueStringPointer(),
 		Repository:                           PipelineRepositoryInput{Url: plan.Repository.ValueString()},
 		SkipIntermediateBuilds:               plan.SkipIntermediateBuilds.ValueBool(),
@@ -1429,6 +1426,17 @@ func (p *pipelineResource) Update(ctx context.Context, req resource.UpdateReques
 		}
 		// If plan.Visibility.IsNull() but state had a value, we omit it
 		// This keeps the current API value rather than forcing a change
+	}
+
+	// pipelineUpdate can generate the slug from the name it is given and has no slug argument, so
+	// with a custom slug the name goes to REST together with the slug below instead. Sending both
+	// through pipelineUpdate and then REST left the pipeline on the generated slug in between, which
+	// a job accepted in that window keeps for its whole run.
+	var configSlug types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("slug"), &configSlug)...)
+	customSlug := configSlug.ValueString()
+	if customSlug == "" {
+		input.Name = plan.Name.ValueString()
 	}
 
 	timeouts, diags := p.client.updateTimeout(ctx)
@@ -1470,7 +1478,7 @@ func (p *pipelineResource) Update(ctx context.Context, req resource.UpdateReques
 	var response *updatePipelineResponse
 	err := retryMutation(ctx, timeouts, func(ctx context.Context) *retry.RetryError {
 		var err error
-		log.Printf("Updating pipeline %s ...", input.Name)
+		log.Printf("Updating pipeline %s ...", plan.Name.ValueString())
 		response, err = updatePipeline(ctx, p.client.genqlient, input)
 		return retryContextError(err)
 	})
@@ -1500,7 +1508,6 @@ func (p *pipelineResource) Update(ctx context.Context, req resource.UpdateReques
 	needsArchive := !archived.ValueBool() && plan.Archived.ValueBool()
 
 	useSlugValue = response.PipelineUpdate.Pipeline.Slug
-	resp.Diagnostics.Append(resp.Private.SetKey(ctx, "slugSource", []byte(`{"source": "api"}`))...)
 
 	setPipelineModel(&state, &response.PipelineUpdate.Pipeline)
 	// The updatePipeline response predates the archive and unarchive mutations either side of it,
@@ -1508,16 +1515,15 @@ func (p *pipelineResource) Update(ctx context.Context, req resource.UpdateReques
 	// established; the archive below sets it when it applies.
 	state.Archived = archived
 
-	var configSlug types.String
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("slug"), &configSlug)...)
-	if !configSlug.IsNull() && len(configSlug.ValueString()) > 0 {
-		if _, err := updatePipelineSlug(ctx, response.PipelineUpdate.Pipeline.Slug, configSlug.ValueString(), p.client, timeouts); err != nil {
-			resp.Diagnostics.AddError("Unable to set pipeline slug from REST", err.Error())
+	if customSlug != "" {
+		if _, err := updatePipelineSlug(ctx, response.PipelineUpdate.Pipeline.Slug, customSlug, plan.Name.ValueString(), p.client, timeouts); err != nil {
+			resp.Diagnostics.AddError("Unable to set pipeline name and slug from REST", err.Error())
 			return
 		}
 
-		useSlugValue = configSlug.ValueString()
-		resp.Diagnostics.Append(resp.Private.SetKey(ctx, "slugSource", []byte(`{"source": "user"}`))...)
+		useSlugValue = customSlug
+		// Only the REST call carried the name, so the pipelineUpdate response predates any rename
+		state.Name = plan.Name
 	}
 
 	if plan.DefaultTeamId.IsNull() && !state.DefaultTeamId.IsNull() {
@@ -1769,6 +1775,7 @@ type PipelineExtraInfo struct {
 }
 
 type PipelineSlug struct {
+	Name string `json:"name,omitempty"`
 	Slug string `json:"slug"`
 }
 
@@ -1825,8 +1832,10 @@ type PipelineExtraSettings struct {
 	BuildReleaseReleased                    *bool   `json:"build_release_released,omitempty"`
 }
 
-func updatePipelineSlug(ctx context.Context, slug string, updatedSlug string, client *Client, timeouts time.Duration) (PipelineExtraInfo, error) {
+// updatePipelineSlug sets the slug, and renames the pipeline in the same request when name is set
+func updatePipelineSlug(ctx context.Context, slug string, updatedSlug string, name string, client *Client, timeouts time.Duration) (PipelineExtraInfo, error) {
 	payload := PipelineSlug{
+		Name: name,
 		Slug: updatedSlug,
 	}
 
