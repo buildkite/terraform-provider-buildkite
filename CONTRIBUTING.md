@@ -429,7 +429,7 @@ Use a disposable organization with Releases enabled and a token authorized to ma
 Set `BUILDKITE_REST_URL` to the API origin (without `/v2`) to test a development API.
 These resources do not use GraphQL.
 
-The test creates an Artifact, Target, catalog Component and two Instances, verifies UUID imports,
+The test creates a Deployable, Target, catalog Component and two Instances, verifies UUID imports,
 renames all four types in place, replaces and clears labels, archives on destroy, rejects reserved
 names by default, and explicitly restores matching registrations with their original UUIDs.
 Cleanup archives registrations rather than deleting their history; their names remain reserved.
