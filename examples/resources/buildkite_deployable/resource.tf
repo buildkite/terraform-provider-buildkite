@@ -1,4 +1,4 @@
-resource "buildkite_deployment_artifact" "api" {
+resource "buildkite_deployable" "api" {
   name = "payments-api"
 }
 

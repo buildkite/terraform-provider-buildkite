@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+* Rename the preview Releases `buildkite_deployment_artifact` resource to `buildkite_deployable`, and the `buildkite_component` attribute `artifact_uuid` to `deployable_uuid`. To keep existing registrations, rename the resource in configuration and add a `moved` block from `buildkite_deployment_artifact.<name>` to `buildkite_deployable.<name>`. Existing `buildkite_component` state is upgraded automatically. The provider now calls the Releases `/deployables` API paths.
+
 ### Fixed
 
 * SUP-9011: Stop `buildkite_pipeline` updates from briefly switching a pipeline with a custom `slug` to the slug generated from its name. Jobs started in that window kept the generated `BUILDKITE_PIPELINE_SLUG` for their whole run. With a custom `slug`, the name is now sent in the same request as the slug.

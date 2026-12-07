@@ -160,7 +160,7 @@ func (tf *terraformProvider) Resources(context.Context) []func() resource.Resour
 		newComponentResource,
 		newComponentInstanceResource,
 		newDefaultQueueClusterResource,
-		newDeploymentArtifactResource,
+		newDeployableResource,
 		newNotificationServiceResource,
 		newOrganizationBannerResource,
 		newOrganizationMembershipResource,

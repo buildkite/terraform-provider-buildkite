@@ -3,6 +3,7 @@ package buildkite
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
 // These four registrations share the same UUID-addressed archive lifecycle. Only
@@ -31,8 +33,8 @@ type releasesResource struct {
 	route  string
 }
 
-func newDeploymentArtifactResource() resource.Resource {
-	return &releasesResource{kind: "deployment_artifact", route: "artifacts"}
+func newDeployableResource() resource.Resource {
+	return &releasesResource{kind: "deployable", route: "deployables"}
 }
 
 func newTargetResource() resource.Resource {
@@ -53,21 +55,21 @@ type releasesRegistration struct {
 	Name       string            `json:"name"`
 	ArchivedAt *string           `json:"archived_at"`
 	Labels     map[string]string `json:"labels"`
-	Artifact   struct {
+	Deployable struct {
 		UUID string `json:"id"`
-	} `json:"artifact"`
+	} `json:"deployable"`
 	TargetUUID    string `json:"target_id"`
 	ComponentUUID string `json:"component_id"`
 }
 
 type releasesResourceData struct {
-	UUID          types.String
-	Name          types.String
-	AllowRestore  types.Bool
-	Labels        types.Map
-	ArtifactUUID  types.String
-	TargetUUID    types.String
-	ComponentUUID types.String
+	UUID           types.String
+	Name           types.String
+	AllowRestore   types.Bool
+	Labels         types.Map
+	DeployableUUID types.String
+	TargetUUID     types.String
+	ComponentUUID  types.String
 }
 
 func (r *releasesResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -121,8 +123,10 @@ func (r *releasesResource) Schema(ctx context.Context, req resource.SchemaReques
 	description := ""
 	hasImmutableBindings := false
 	switch r.kind {
-	case "deployment_artifact":
-		description = "Manages a Deployment Artifact registration, not build job artifacts or artifact publications."
+	case "deployable":
+		description = "Manages a Releases Deployable registration, not build job artifacts or Version publications. " +
+			"Provider 1.49.0 called this resource `buildkite_deployment_artifact`. To keep an existing registration, rename the resource and add a `moved` block from `buildkite_deployment_artifact.<name>` to `buildkite_deployable.<name>`. " +
+			"Rename `artifact_uuid` to `deployable_uuid` on `buildkite_component`; existing state is upgraded automatically."
 	case "target":
 		description = "Manages a Releases Target registration. Archiving a Target also archives its active Instances; restoring the Target does not restore those Instances. Manage each Instance separately."
 		attrs["labels"] = schema.MapAttribute{
@@ -134,8 +138,8 @@ func (r *releasesResource) Schema(ctx context.Context, req resource.SchemaReques
 		}
 	case "component":
 		hasImmutableBindings = true
-		description = "Manages an organization-wide Releases catalog Component with an immutable Deployment Artifact binding. Components are not children of Targets."
-		attrs["artifact_uuid"] = immutableUUID("The UUID of the Deployment Artifact. Changing this binding requires replacement.")
+		description = "Manages an organization-wide Releases catalog Component with an immutable Deployable binding. Components are not children of Targets."
+		attrs["deployable_uuid"] = immutableUUID("The UUID of the Deployable. Changing this binding requires replacement.")
 	case "component_instance":
 		hasImmutableBindings = true
 		description = "Registers a catalog Component on a Target. The Target and Component bindings are immutable. No deployment or observed version state is managed."
@@ -164,10 +168,59 @@ func (r *releasesResource) Schema(ctx context.Context, req resource.SchemaReques
 			description + "\n\n" + lifecycle,
 		Attributes: attrs,
 	}
+	if r.kind == "component" {
+		resp.Schema.Version = 1 // Version 0 named the Deployable binding artifact_uuid.
+	}
+}
+
+// UpgradeState renames a Component's artifact_uuid from provider 1.49.0 to deployable_uuid.
+func (r *releasesResource) UpgradeState(ctx context.Context) map[int64]resource.StateUpgrader {
+	if r.kind != "component" {
+		return nil
+	}
+	var current resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &current)
+	prior := current.Schema
+	prior.Version = 0
+	prior.Attributes = maps.Clone(current.Schema.Attributes)
+	prior.Attributes["artifact_uuid"] = prior.Attributes["deployable_uuid"]
+	delete(prior.Attributes, "deployable_uuid")
+	return map[int64]resource.StateUpgrader{0: {
+		PriorSchema: &prior,
+		StateUpgrader: func(ctx context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
+			var values map[string]tftypes.Value
+			if err := req.State.Raw.As(&values); err != nil {
+				resp.Diagnostics.AddError("Unable to upgrade Component state", err.Error())
+				return
+			}
+			values["deployable_uuid"] = values["artifact_uuid"]
+			delete(values, "artifact_uuid")
+			resp.State.Raw = tftypes.NewValue(current.Schema.Type().TerraformType(ctx), values)
+		},
+	}}
+}
+
+// MoveState lets a moved block turn buildkite_deployment_artifact, from provider
+// 1.49.0, into buildkite_deployable without recreating it. Their schemas are identical.
+func (r *releasesResource) MoveState(ctx context.Context) []resource.StateMover {
+	if r.kind != "deployable" {
+		return nil
+	}
+	var current resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &current)
+	return []resource.StateMover{{
+		SourceSchema: &current.Schema,
+		StateMover: func(ctx context.Context, req resource.MoveStateRequest, resp *resource.MoveStateResponse) {
+			if req.SourceTypeName != "buildkite_deployment_artifact" || !strings.HasSuffix(req.SourceProviderAddress, "buildkite/buildkite") {
+				return
+			}
+			resp.TargetState.Raw = req.SourceState.Raw
+		},
+	}}
 }
 
 // Attribute access keeps one lifecycle for four schemas without exposing irrelevant
-// fields (such as labels on an Artifact) in the Terraform configuration.
+// fields (such as labels on a Deployable) in the Terraform configuration.
 type releasesAttributeReader interface {
 	GetAttribute(context.Context, path.Path, interface{}) diag.Diagnostics
 }
@@ -184,7 +237,7 @@ func (r *releasesResource) data(ctx context.Context, reader releasesAttributeRea
 	case "target":
 		fields["labels"] = &data.Labels
 	case "component":
-		fields["artifact_uuid"] = &data.ArtifactUUID
+		fields["deployable_uuid"] = &data.DeployableUUID
 	case "component_instance":
 		fields["target_uuid"] = &data.TargetUUID
 		fields["component_uuid"] = &data.ComponentUUID
@@ -210,7 +263,7 @@ func (r *releasesResource) setState(ctx context.Context, state *tfsdk.State, dat
 		}
 		fields["labels"] = remote.Labels
 	case "component":
-		fields["artifact_uuid"] = releasesUUIDValue(data.ArtifactUUID, remote.Artifact.UUID)
+		fields["deployable_uuid"] = releasesUUIDValue(data.DeployableUUID, remote.Deployable.UUID)
 	case "component_instance":
 		fields["target_uuid"] = releasesUUIDValue(data.TargetUUID, remote.TargetUUID)
 		fields["component_uuid"] = releasesUUIDValue(data.ComponentUUID, remote.ComponentUUID)
@@ -266,7 +319,7 @@ func (r *releasesResource) Create(ctx context.Context, req resource.CreateReques
 		}
 	}
 	if r.kind == "component" {
-		body["artifact"] = map[string]string{"id": data.ArtifactUUID.ValueString()}
+		body["deployable"] = map[string]string{"id": data.DeployableUUID.ValueString()}
 	}
 	if r.kind == "target" {
 		var labels map[string]string
@@ -289,9 +342,9 @@ func (r *releasesResource) Create(ctx context.Context, req resource.CreateReques
 				resp.Diagnostics.AddError("Registration already exists", "The registration is active. Import its UUID to manage it; allow_unarchive_on_create never adopts active registrations.")
 				return
 			}
-			if (r.kind == "component" && !strings.EqualFold(remote.Artifact.UUID, data.ArtifactUUID.ValueString())) ||
+			if (r.kind == "component" && !strings.EqualFold(remote.Deployable.UUID, data.DeployableUUID.ValueString())) ||
 				(r.kind == "component_instance" && (!strings.EqualFold(remote.TargetUUID, data.TargetUUID.ValueString()) || !strings.EqualFold(remote.ComponentUUID, data.ComponentUUID.ValueString()))) {
-				resp.Diagnostics.AddError("Archived registration binding mismatch", "The archived registration's immutable Artifact, Component or Target binding does not match the configuration. It has not been restored.")
+				resp.Diagnostics.AddError("Archived registration binding mismatch", "The archived registration's immutable Deployable, Component or Target binding does not match the configuration. It has not been restored.")
 				return
 			}
 			requestCtx, done := mutationContext(ctx, timeout)
