@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.50.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.49.0...v1.50.0)
 
 ### Changed
 
@@ -10,6 +10,10 @@
 
 * SUP-9011: Stop `buildkite_pipeline` updates from briefly switching a pipeline with a custom `slug` to the slug generated from its name. Jobs started in that window kept the generated `BUILDKITE_PIPELINE_SLUG` for their whole run. With a custom `slug`, the name is now sent in the same request as the slug.
 * Plan no change when a custom `slug` is removed from `buildkite_pipeline` without renaming it. The API keeps the current slug and only generates a new one from the `name` when the name changes, so the plan no longer shows the slug as `(known after apply)`.
+
+### Dependencies
+
+* Update `github.com/buildkite/go-pipeline` to v0.19.1, and the acceptance-test project's Buildkite provider to v1.49.0.
 
 ## [1.49.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.48.1...v1.49.0)
 
