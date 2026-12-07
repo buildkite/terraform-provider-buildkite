@@ -1,10 +1,10 @@
-resource "buildkite_deployment_artifact" "api" {
+resource "buildkite_deployable" "api" {
   name = "payments-api"
 }
 
 resource "buildkite_component" "api" {
   name          = "payments-api"
-  artifact_uuid = buildkite_deployment_artifact.api.uuid
+  deployable_uuid = buildkite_deployable.api.uuid
 }
 
 resource "buildkite_target" "production" {
