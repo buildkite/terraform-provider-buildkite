@@ -390,27 +390,27 @@ func TestReleasesMigrateRegistrationsToResources(t *testing.T) {
 	api.nextIDs["component-instances"] = instance
 	migrated := provider + fmt.Sprintf(`
 resource "buildkite_deployable" "image" {
-  name = "rails-image"
+  name = "checkout-image"
 }
 import {
   to = buildkite_release_resource.migrated
   id = %q
 }
 resource "buildkite_release_resource" "migrated" {
-  name            = "shard-018-eks-shard-018"
+  name            = "checkout-blue"
   deployable_uuid = buildkite_deployable.image.uuid
-  labels          = { env = "production", shard = "018" }
+  labels          = { env = "staging", region = "eu" }
 }
 removed {
-  from = buildkite_target.shard
+  from = buildkite_target.checkout
   lifecycle { destroy = false }
 }
 removed {
-  from = buildkite_component.rails
+  from = buildkite_component.web
   lifecycle { destroy = false }
 }
 removed {
-  from = buildkite_component_instance.rails
+  from = buildkite_component_instance.web
   lifecycle { destroy = false }
 }
 `, instance)
@@ -422,24 +422,24 @@ removed {
 				ExternalProviders: map[string]resource.ExternalProvider{"buildkite": {Source: "buildkite/buildkite", VersionConstraint: "1.50.0"}},
 				Config: provider + `
 resource "buildkite_deployable" "image" {
-  name = "rails-image"
+  name = "checkout-image"
 }
-resource "buildkite_component" "rails" {
-  name            = "rails"
+resource "buildkite_component" "web" {
+  name            = "web"
   deployable_uuid = buildkite_deployable.image.uuid
 }
-resource "buildkite_target" "shard" {
-  name   = "shard-018"
-  labels = { env = "production", shard = "018" }
+resource "buildkite_target" "checkout" {
+  name   = "checkout"
+  labels = { env = "staging", region = "eu" }
 }
-resource "buildkite_component_instance" "rails" {
-  name           = "eks-shard-018"
-  target_uuid    = buildkite_target.shard.uuid
-  component_uuid = buildkite_component.rails.uuid
+resource "buildkite_component_instance" "web" {
+  name           = "blue"
+  target_uuid    = buildkite_target.checkout.uuid
+  component_uuid = buildkite_component.web.uuid
 }
 `,
 				Check: func(s *terraform.State) error {
-					if got := s.RootModule().Resources["buildkite_component_instance.rails"].Primary.Attributes["uuid"]; got != instance {
+					if got := s.RootModule().Resources["buildkite_component_instance.web"].Primary.Attributes["uuid"]; got != instance {
 						return fmt.Errorf("instance UUID = %s, want %s", got, instance)
 					}
 					deployable = s.RootModule().Resources["buildkite_deployable.image"].Primary.Attributes["uuid"]
@@ -447,9 +447,9 @@ resource "buildkite_component_instance" "rails" {
 					api.mu.Lock()
 					defer api.mu.Unlock()
 					api.records["releases/resources/"+instance] = map[string]any{
-						"id": instance, "graphql_id": "opaque-graphql-" + instance, "name": "shard-018-eks-shard-018",
-						"deployable":  map[string]any{"id": deployable, "graphql_id": "opaque", "name": "rails-image"},
-						"labels":      map[string]any{"env": "production", "shard": "018"},
+						"id": instance, "graphql_id": "opaque-graphql-" + instance, "name": "checkout-blue",
+						"deployable":  map[string]any{"id": deployable, "graphql_id": "opaque", "name": "checkout-image"},
+						"labels":      map[string]any{"env": "staging", "region": "eu"},
 						"archived_at": nil, "created_at": "2026-11-18T00:00:00Z",
 					}
 					return nil
