@@ -30,10 +30,11 @@ type fakeReleasesAPI struct {
 	t       *testing.T
 	mu      sync.Mutex
 	records map[string]map[string]any
+	nextIDs map[string]string // A route's next created UUID, when a test needs to know it in advance.
 }
 
 func newFakeReleasesAPI(t *testing.T) (*httptest.Server, *fakeReleasesAPI) {
-	a := &fakeReleasesAPI{t: t, records: map[string]map[string]any{}}
+	a := &fakeReleasesAPI{t: t, records: map[string]map[string]any{}, nextIDs: map[string]string{}}
 	s := httptest.NewServer(a)
 	t.Cleanup(s.Close)
 	return s, a
@@ -41,6 +42,10 @@ func newFakeReleasesAPI(t *testing.T) (*httptest.Server, *fakeReleasesAPI) {
 
 func (a *fakeReleasesAPI) seed(route, name string, extra map[string]any) string {
 	id := uuid.NewString()
+	if next, ok := a.nextIDs[route]; ok {
+		id = next
+		delete(a.nextIDs, route)
+	}
 	record := map[string]any{"id": id, "graphql_id": "opaque-graphql-" + id, "name": name, "archived_at": nil, "created_at": "2026-11-18T00:00:00Z"}
 	for k, v := range extra {
 		record[k] = v
@@ -68,6 +73,9 @@ func (a *fakeReleasesAPI) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(req.URL.Path, base), "/")
+	if len(parts) >= 2 && parts[0] == "releases" && parts[1] == "resources" {
+		parts = append([]string{"releases/resources"}, parts[2:]...)
+	}
 	if len(parts) >= 3 && parts[1] == "by-id" {
 		parts[2] = strings.ToLower(parts[2])
 	}
@@ -77,7 +85,7 @@ func (a *fakeReleasesAPI) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		parts[0] = "deployables"
 	}
 	route := parts[0]
-	if !slices.Contains([]string{"deployables", "targets", "components", "component-instances"}, route) {
+	if !slices.Contains([]string{"deployables", "targets", "components", "component-instances", "releases/resources"}, route) {
 		a.t.Errorf("unexpected route: %s", req.URL.Path)
 		http.NotFound(w, req)
 		return
@@ -110,6 +118,16 @@ func (a *fakeReleasesAPI) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		switch route {
 		case "targets":
 			allowed = append(allowed, "labels")
+			extra["labels"] = body["labels"]
+		case "releases/resources":
+			allowed = append(allowed, "deployable", "labels")
+			ref, _ := body["deployable"].(map[string]any)
+			deployable := a.records["deployables/"+strings.ToLower(fmt.Sprint(ref["id"]))]
+			if deployable == nil {
+				http.NotFound(w, req)
+				return
+			}
+			extra["deployable"] = map[string]any{"id": deployable["id"], "graphql_id": deployable["graphql_id"], "name": deployable["name"]}
 			extra["labels"] = body["labels"]
 		case "components":
 			allowed = append(allowed, "deployable")
@@ -168,7 +186,7 @@ func (a *fakeReleasesAPI) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		writeFakeJSON(w, http.StatusOK, record)
 	case req.Method == http.MethodPatch && len(parts) == 3 && parts[1] == "by-id":
 		allowed := []string{"name"}
-		if route == "targets" {
+		if route == "targets" || route == "releases/resources" {
 			allowed = append(allowed, "labels")
 		}
 		if rejectUnknown(allowed...) {
@@ -218,11 +236,8 @@ func (a *fakeReleasesAPI) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 var releasesRoutes = map[string]string{
-	"buildkite_deployable.test":            "deployables",
-	"buildkite_target.test":                "targets",
-	"buildkite_component.test":             "components",
-	"buildkite_component_instance.test":    "component-instances",
-	"buildkite_component_instance.default": "component-instances",
+	"buildkite_deployable.test":       "deployables",
+	"buildkite_release_resource.test": "releases/resources",
 }
 
 func releasesConfig(provider, name, labels string, restore bool) string {
@@ -231,25 +246,10 @@ resource "buildkite_deployable" "test" {
   name = "%[1]s-deployable"
   allow_unarchive_on_create = %[3]t
 }
-resource "buildkite_target" "test" {
-  name = "%[1]s-target"
-  %[2]s
-  allow_unarchive_on_create = %[3]t
-}
-resource "buildkite_component" "test" {
-  name = "%[1]s-component"
+resource "buildkite_release_resource" "test" {
+  name = "%[1]s-resource"
   deployable_uuid = buildkite_deployable.test.uuid
-  allow_unarchive_on_create = %[3]t
-}
-resource "buildkite_component_instance" "test" {
-  name = "%[1]s-instance"
-  target_uuid = buildkite_target.test.uuid
-  component_uuid = buildkite_component.test.uuid
-  allow_unarchive_on_create = %[3]t
-}
-resource "buildkite_component_instance" "default" {
-  target_uuid = buildkite_target.test.uuid
-  component_uuid = buildkite_component.test.uuid
+  %[2]s
   allow_unarchive_on_create = %[3]t
 }
 `, name, labels, restore)
@@ -275,24 +275,15 @@ func releasesLifecycle(t *testing.T, provider string, client *Client) resource.T
 				if err := client.makeRequest(context.Background(), http.MethodGet, fmt.Sprintf("/v2/organizations/%s/%s/by-id/%s", client.organization, route, ids[address]), nil, &remote); err != nil {
 					return err
 				}
-				wantName := name + "-" + strings.TrimSuffix(route, "s")
-				if route == "component-instances" {
-					wantName = name + "-instance"
-				}
-				if address == "buildkite_component_instance.default" {
-					wantName = prefix + "-component" // Assigned once; Component rename never renames Instances.
-				}
+				wantName := name + "-" + strings.TrimSuffix(strings.TrimPrefix(route, "releases/"), "s")
 				if remote.UUID != ids[address] || remote.ID != state["id"] || remote.Name != wantName || remote.ArchivedAt != nil || state["name"] != wantName || state["allow_unarchive_on_create"] != fmt.Sprint(restore) {
 					return fmt.Errorf("unexpected %s state/remote: %#v / %#v (want name %s)", address, state, remote, wantName)
 				}
-				if route == "targets" && !reflect.DeepEqual(remote.Labels, labels) {
+				if route == "releases/resources" && !reflect.DeepEqual(remote.Labels, labels) {
 					return fmt.Errorf("labels = %#v, want %#v", remote.Labels, labels)
 				}
-				if route == "components" && remote.Deployable.UUID != s.RootModule().Resources["buildkite_deployable.test"].Primary.Attributes["uuid"] {
+				if route == "releases/resources" && remote.Deployable.UUID != s.RootModule().Resources["buildkite_deployable.test"].Primary.Attributes["uuid"] {
 					return fmt.Errorf("wrong Deployable binding: %#v", remote)
-				}
-				if route == "component-instances" && (remote.TargetUUID != s.RootModule().Resources["buildkite_target.test"].Primary.Attributes["uuid"] || remote.ComponentUUID != s.RootModule().Resources["buildkite_component.test"].Primary.Attributes["uuid"]) {
-					return fmt.Errorf("wrong Instance bindings: %#v", remote)
 				}
 			}
 			return nil
@@ -314,13 +305,9 @@ func releasesLifecycle(t *testing.T, provider string, client *Client) resource.T
 	renamed := releasesConfig(provider, prefix+"-renamed", `labels = { region = "eu" }`, false)
 	cleared := releasesConfig(provider, prefix+"-renamed", "", false)
 	restored := releasesConfig(provider, prefix+"-renamed", `labels = { restored = "yes" }`, true)
-	// A defaulted Instance retains its original name even after Component rename,
-	// so recovery must name that reserved identity explicitly.
-	restored = strings.Replace(restored, `resource "buildkite_component_instance" "default" {`, `resource "buildkite_component_instance" "default" {
-  name = "`+prefix+`-component"`, 1)
 	empty := resource.ConfigPlanChecks{PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
 	steps := []resource.TestStep{{Config: initial, ConfigPlanChecks: empty, Check: check(prefix, map[string]string{"region": "au", "tier": "critical"}, false)}}
-	for _, address := range []string{"buildkite_deployable.test", "buildkite_target.test", "buildkite_component.test", "buildkite_component_instance.test", "buildkite_component_instance.default"} {
+	for _, address := range []string{"buildkite_deployable.test", "buildkite_release_resource.test"} {
 		address := address
 		steps = append(steps, resource.TestStep{
 			ResourceName: address, ImportState: true, ImportStateVerify: true,
@@ -333,9 +320,7 @@ func releasesLifecycle(t *testing.T, provider string, client *Client) resource.T
 		resource.TestStep{Config: renamed, ConfigPlanChecks: resource.ConfigPlanChecks{
 			PreApply: []plancheck.PlanCheck{
 				plancheck.ExpectResourceAction("buildkite_deployable.test", plancheck.ResourceActionUpdate),
-				plancheck.ExpectResourceAction("buildkite_target.test", plancheck.ResourceActionUpdate),
-				plancheck.ExpectResourceAction("buildkite_component.test", plancheck.ResourceActionUpdate),
-				plancheck.ExpectResourceAction("buildkite_component_instance.test", plancheck.ResourceActionUpdate),
+				plancheck.ExpectResourceAction("buildkite_release_resource.test", plancheck.ResourceActionUpdate),
 			}, PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 		}, Check: check(prefix+"-renamed", map[string]string{"region": "eu"}, false)},
 		resource.TestStep{Config: cleared, ConfigPlanChecks: empty, Check: check(prefix+"-renamed", map[string]string{}, false)},
@@ -352,9 +337,8 @@ func TestReleasesRegistrationLifecycle(t *testing.T) {
 	resource.UnitTest(t, releasesLifecycle(t, fakeWorkloadIdentityProvider(server), client))
 }
 
-// Provider 1.49.0 named these buildkite_deployment_artifact and artifact_uuid.
-// A moved block and the Component state upgrade carry existing registrations
-// over without replacing them.
+// Provider 1.49.0 named this buildkite_deployment_artifact. A moved block carries
+// an existing registration over without replacing it.
 func TestReleasesUpgradeFromDeploymentArtifact(t *testing.T) {
 	server, _ := newFakeReleasesAPI(t)
 	provider := fakeWorkloadIdentityProvider(server)
@@ -366,12 +350,8 @@ moved {
 resource "buildkite_deployable" "image" {
   name = "rails-image"
 }
-resource "buildkite_component" "rails" {
-  name            = "rails"
-  deployable_uuid = buildkite_deployable.image.uuid
-}
 `
-	var deployableUUID, componentUUID string
+	var deployableUUID string
 	resource.UnitTest(t, resource.TestCase{
 		TerraformVersionChecks: []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_8_0)},
 		Steps: []resource.TestStep{
@@ -381,40 +361,130 @@ resource "buildkite_component" "rails" {
 resource "buildkite_deployment_artifact" "image" {
   name = "rails-image"
 }
-resource "buildkite_component" "rails" {
-  name          = "rails"
-  artifact_uuid = buildkite_deployment_artifact.image.uuid
-}
 `,
 				Check: func(s *terraform.State) error {
 					deployableUUID = s.RootModule().Resources["buildkite_deployment_artifact.image"].Primary.Attributes["uuid"]
-					componentUUID = s.RootModule().Resources["buildkite_component.rails"].Primary.Attributes["uuid"]
 					return nil
 				},
-			},
-			{
-				// Without a refresh, the plan depends only on the moved and
-				// upgraded state, not on values read back from the API.
-				ProtoV6ProviderFactories: protoV6ProviderFactories(),
-				Config:                   upgraded,
-				PlanOnly:                 true,
-				RefreshState:             false,
 			},
 			{
 				ProtoV6ProviderFactories: protoV6ProviderFactories(),
 				Config:                   upgraded,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction("buildkite_deployable.image", plancheck.ResourceActionNoop)},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.TestCheckResourceAttrPtr("buildkite_deployable.image", "uuid", &deployableUUID),
+			},
+		},
+	})
+}
+
+// At cutover a data migration creates one Resource per Component Instance with the
+// Instance's UUID, named <target>-<instance> and carrying the Target's labels. A
+// configuration written for provider 1.50.0 moves onto Resources by importing them
+// and forgetting the removed resource types, without creating or archiving anything.
+func TestReleasesMigrateRegistrationsToResources(t *testing.T) {
+	server, api := newFakeReleasesAPI(t)
+	provider := fakeWorkloadIdentityProvider(server)
+	instance := uuid.NewString()
+	api.nextIDs["component-instances"] = instance
+	migrated := provider + fmt.Sprintf(`
+resource "buildkite_deployable" "image" {
+  name = "rails-image"
+}
+import {
+  to = buildkite_release_resource.migrated
+  id = %q
+}
+resource "buildkite_release_resource" "migrated" {
+  name            = "shard-018-eks-shard-018"
+  deployable_uuid = buildkite_deployable.image.uuid
+  labels          = { env = "production", shard = "018" }
+}
+removed {
+  from = buildkite_target.shard
+  lifecycle { destroy = false }
+}
+removed {
+  from = buildkite_component.rails
+  lifecycle { destroy = false }
+}
+removed {
+  from = buildkite_component_instance.rails
+  lifecycle { destroy = false }
+}
+`, instance)
+	var deployable string
+	resource.UnitTest(t, resource.TestCase{
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_7_0)},
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{"buildkite": {Source: "buildkite/buildkite", VersionConstraint: "1.50.0"}},
+				Config: provider + `
+resource "buildkite_deployable" "image" {
+  name = "rails-image"
+}
+resource "buildkite_component" "rails" {
+  name            = "rails"
+  deployable_uuid = buildkite_deployable.image.uuid
+}
+resource "buildkite_target" "shard" {
+  name   = "shard-018"
+  labels = { env = "production", shard = "018" }
+}
+resource "buildkite_component_instance" "rails" {
+  name           = "eks-shard-018"
+  target_uuid    = buildkite_target.shard.uuid
+  component_uuid = buildkite_component.rails.uuid
+}
+`,
+				Check: func(s *terraform.State) error {
+					if got := s.RootModule().Resources["buildkite_component_instance.rails"].Primary.Attributes["uuid"]; got != instance {
+						return fmt.Errorf("instance UUID = %s, want %s", got, instance)
+					}
+					deployable = s.RootModule().Resources["buildkite_deployable.image"].Primary.Attributes["uuid"]
+					// The data migration keeps the Instance's UUID.
+					api.mu.Lock()
+					defer api.mu.Unlock()
+					api.records["releases/resources/"+instance] = map[string]any{
+						"id": instance, "graphql_id": "opaque-graphql-" + instance, "name": "shard-018-eks-shard-018",
+						"deployable":  map[string]any{"id": deployable, "graphql_id": "opaque", "name": "rails-image"},
+						"labels":      map[string]any{"env": "production", "shard": "018"},
+						"archived_at": nil, "created_at": "2026-11-18T00:00:00Z",
+					}
+					return nil
+				},
+			},
+			{
+				ProtoV6ProviderFactories: protoV6ProviderFactories(),
+				Config:                   migrated,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction("buildkite_deployable.image", plancheck.ResourceActionNoop),
-						plancheck.ExpectResourceAction("buildkite_component.rails", plancheck.ResourceActionNoop),
+						plancheck.ExpectResourceAction("buildkite_release_resource.migrated", plancheck.ResourceActionNoop),
 					},
 					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
-				Check: resource.ComposeTestCheckFunc(
-					resource.TestCheckResourceAttrPtr("buildkite_deployable.image", "uuid", &deployableUUID),
-					resource.TestCheckResourceAttrPtr("buildkite_component.rails", "uuid", &componentUUID),
-					resource.TestCheckResourceAttrPtr("buildkite_component.rails", "deployable_uuid", &deployableUUID),
-				),
+				Check: func(s *terraform.State) error {
+					if len(s.RootModule().Resources) != 2 {
+						return fmt.Errorf("state still holds removed resources: %v", s.RootModule().Resources)
+					}
+					if got := s.RootModule().Resources["buildkite_release_resource.migrated"].Primary.Attributes["uuid"]; got != instance {
+						return fmt.Errorf("imported UUID = %s, want %s", got, instance)
+					}
+					api.mu.Lock()
+					defer api.mu.Unlock()
+					if len(api.records) != 5 {
+						return fmt.Errorf("migration created or deleted registrations: %d records", len(api.records))
+					}
+					for key, record := range api.records {
+						if record["archived_at"] != nil {
+							return fmt.Errorf("migration archived %s", key)
+						}
+					}
+					return nil
+				},
 			},
 		},
 	})
@@ -429,38 +499,25 @@ func TestAccReleasesRegistrationLifecycle(t *testing.T) {
 }
 
 func TestReleasesCreateConflictsAndRestore(t *testing.T) {
-	for _, kind := range []string{"deployable", "target", "component", "component_instance"} {
+	for _, kind := range []string{"deployable", "release_resource"} {
 		for _, scenario := range []string{"active-default", "archived-default", "active-opt-in", "archived-opt-in", "absent-opt-in", "wrong-binding", "archived-uppercase-opt-in"} {
-			if (scenario == "wrong-binding" || scenario == "archived-uppercase-opt-in") && kind != "component" && kind != "component_instance" {
+			if (scenario == "wrong-binding" || scenario == "archived-uppercase-opt-in") && kind != "release_resource" {
 				continue
 			}
 			t.Run(kind+"/"+scenario, func(t *testing.T) {
 				server, api := newFakeReleasesAPI(t)
 				deployable := api.seed("deployables", "deployable", nil)
-				target := api.seed("targets", "target", map[string]any{"labels": map[string]string{}})
-				component := api.seed("components", "component", map[string]any{"deployable": map[string]string{"id": deployable}})
-				route := map[string]string{"deployable": "deployables", "target": "targets", "component": "components", "component_instance": "component-instances"}[kind]
+				route := map[string]string{"deployable": "deployables", "release_resource": "releases/resources"}[kind]
 				extra, configExtra := map[string]any{}, ""
-				switch kind {
-				case "target":
+				if kind == "release_resource" {
 					extra["labels"] = map[string]string{"old": "remove"}
-					configExtra = `labels = { new = "keep" }`
-				case "component":
 					extra["deployable"] = map[string]string{"id": deployable}
-					configExtra = fmt.Sprintf("deployable_uuid = %q", deployable)
+					configExtra = fmt.Sprintf("labels = { new = \"keep\" }\ndeployable_uuid = %q", deployable)
 					if scenario == "wrong-binding" {
 						extra["deployable"] = map[string]string{"id": uuid.NewString()}
 					}
-				case "component_instance":
-					extra["target_id"], extra["component_id"] = target, component
-					configExtra = fmt.Sprintf("target_uuid = %q\ncomponent_uuid = %q", target, component)
-					if scenario == "wrong-binding" {
-						extra["component_id"] = uuid.NewString()
-					}
-				}
-				if scenario == "archived-uppercase-opt-in" {
-					for _, id := range []string{deployable, component, target} {
-						configExtra = strings.ReplaceAll(configExtra, id, strings.ToUpper(id))
+					if scenario == "archived-uppercase-opt-in" {
+						configExtra = strings.ReplaceAll(configExtra, deployable, strings.ToUpper(deployable))
 					}
 				}
 				archived := strings.HasPrefix(scenario, "archived") || scenario == "wrong-binding"
@@ -490,8 +547,12 @@ resource "buildkite_%s" "test" {
 						}
 						api.mu.Lock()
 						defer api.mu.Unlock()
-						if api.records[route+"/"+got]["archived_at"] != nil {
+						record := api.records[route+"/"+got]
+						if record["archived_at"] != nil {
 							return fmt.Errorf("registration is still archived")
+						}
+						if kind == "release_resource" && !reflect.DeepEqual(record["labels"], map[string]any{"new": "keep"}) {
+							return fmt.Errorf("restored labels = %#v", record["labels"])
 						}
 						return nil
 					}
@@ -557,57 +618,19 @@ func TestReleasesReadAndArchiveErrors(t *testing.T) {
 }
 
 func TestReleasesImmutableBindings(t *testing.T) {
-	for _, binding := range []string{"deployable_uuid", "component_uuid", "target_uuid"} {
-		t.Run(binding, func(t *testing.T) {
-			server, api := newFakeReleasesAPI(t)
-			deployable := api.seed("deployables", "deployable", nil)
-			component := api.seed("components", "component", map[string]any{"deployable": map[string]string{"id": deployable}})
-			target := api.seed("targets", "target", map[string]any{"labels": map[string]string{}})
-			kind := "component_instance"
-			extra := fmt.Sprintf("component_uuid = %q\ntarget_uuid = %q", component, target)
-			old := component
-			if binding == "target_uuid" {
-				old = target
-			}
-			if binding == "deployable_uuid" {
-				kind, old = "component", deployable
-				extra = fmt.Sprintf("deployable_uuid = %q", deployable)
-			}
-			config := fakeWorkloadIdentityProvider(server) + fmt.Sprintf(`
-resource "buildkite_%s" "test" {
-  name = "registration"
-  %s
-}`, kind, extra)
-			resource.UnitTest(t, resource.TestCase{
-				ProtoV6ProviderFactories: protoV6ProviderFactories(),
-				Steps: []resource.TestStep{
-					{Config: config},
-					{Config: strings.Replace(config, old, uuid.NewString(), 1), PlanOnly: true, ExpectNonEmptyPlan: true,
-						ConfigPlanChecks: resource.ConfigPlanChecks{PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectResourceAction("buildkite_"+kind+".test", plancheck.ResourceActionDestroyBeforeCreate)}}},
-				},
-			})
-		})
-	}
-}
-
-func TestReleasesTargetRestoreDoesNotRestoreInstances(t *testing.T) {
 	server, api := newFakeReleasesAPI(t)
-	archived := "2026-11-18T00:00:00Z"
-	target := api.seed("targets", "target", map[string]any{"labels": map[string]string{}, "archived_at": archived})
-	instance := api.seed("component-instances", "unmanaged", map[string]any{"target_id": target, "component_id": uuid.NewString(), "archived_at": archived})
+	deployable := api.seed("deployables", "deployable", nil)
+	config := fakeWorkloadIdentityProvider(server) + fmt.Sprintf(`
+resource "buildkite_release_resource" "test" {
+  name            = "registration"
+  deployable_uuid = %q
+}`, deployable)
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: protoV6ProviderFactories(),
-		Steps: []resource.TestStep{{Config: fakeWorkloadIdentityProvider(server) + `
-resource "buildkite_target" "test" {
-  name = "target"
-  allow_unarchive_on_create = true
-}`, Check: func(s *terraform.State) error {
-			api.mu.Lock()
-			defer api.mu.Unlock()
-			if api.records["targets/"+target]["archived_at"] != nil || api.records["component-instances/"+instance]["archived_at"] != archived {
-				return fmt.Errorf("Target restoration cascaded to an unmanaged Instance")
-			}
-			return nil
-		}}},
+		Steps: []resource.TestStep{
+			{Config: config},
+			{Config: strings.Replace(config, deployable, uuid.NewString(), 1), PlanOnly: true, ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectResourceAction("buildkite_release_resource.test", plancheck.ResourceActionDestroyBeforeCreate)}}},
+		},
 	})
 }

@@ -429,13 +429,14 @@ Use a disposable organization with Releases enabled and a token authorized to ma
 Set `BUILDKITE_REST_URL` to the API origin (without `/v2`) to test a development API.
 These resources do not use GraphQL.
 
-The test creates a Deployable, Target, catalog Component and two Instances, verifies UUID imports,
-renames all four types in place, replaces and clears labels, archives on destroy, rejects reserved
-names by default, and explicitly restores matching registrations with their original UUIDs.
+The test creates a Deployable and a Resource, verifies UUID imports, renames both in place,
+replaces and clears the Resource's labels, archives on destroy, rejects reserved names by default,
+and explicitly restores matching registrations with their original UUIDs.
 Cleanup archives registrations rather than deleting their history; their names remain reserved.
 It does not publish versions or send observations. Without the opt-in, the live test skips.
-Fake-server tests cover conflicts, mismatched restore bindings, immutable-binding replacement,
-non-cascading Target restore and ordinary read/archive errors.
+The Resource API also needs `Feature::ReleasesV2` on the organization.
+Fake-server tests cover conflicts, a mismatched restore binding, Deployable-binding replacement,
+moving a provider 1.50.0 configuration onto imported Resources, and ordinary read/archive errors.
 
 #### Workload identities acceptance test
 
