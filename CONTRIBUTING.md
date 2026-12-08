@@ -434,7 +434,6 @@ replaces and clears the Resource's labels, archives on destroy, rejects reserved
 and explicitly restores matching registrations with their original UUIDs.
 Cleanup archives registrations rather than deleting their history; their names remain reserved.
 It does not publish versions or send observations. Without the opt-in, the live test skips.
-The Resource API also needs `Feature::ReleasesV2` on the organization.
 Fake-server tests cover conflicts, a mismatched restore binding, Deployable-binding replacement,
 moving a provider 1.50.0 configuration onto imported Resources, and ordinary read/archive errors.
 

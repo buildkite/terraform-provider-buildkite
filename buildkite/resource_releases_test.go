@@ -380,10 +380,9 @@ resource "buildkite_deployment_artifact" "image" {
 	})
 }
 
-// At cutover a data migration creates one Resource per Component Instance with the
-// Instance's UUID, named <target>-<instance> and carrying the Target's labels. A
-// configuration written for provider 1.50.0 moves onto Resources by importing them
-// and forgetting the removed resource types, without creating or archiving anything.
+// A configuration written for provider 1.50.0 moves onto Resources by importing an
+// existing Resource that has the Component Instance's UUID and forgetting the removed
+// resource types, without creating or archiving anything.
 func TestReleasesMigrateRegistrationsToResources(t *testing.T) {
 	server, api := newFakeReleasesAPI(t)
 	provider := fakeWorkloadIdentityProvider(server)
@@ -444,7 +443,7 @@ resource "buildkite_component_instance" "rails" {
 						return fmt.Errorf("instance UUID = %s, want %s", got, instance)
 					}
 					deployable = s.RootModule().Resources["buildkite_deployable.image"].Primary.Attributes["uuid"]
-					// The data migration keeps the Instance's UUID.
+					// A Resource with the Instance's UUID already exists.
 					api.mu.Lock()
 					defer api.mu.Unlock()
 					api.records["releases/resources/"+instance] = map[string]any{
