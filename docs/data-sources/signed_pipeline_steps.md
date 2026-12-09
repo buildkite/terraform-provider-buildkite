@@ -10,8 +10,13 @@ description: |-
   about the JWKS format.
   See the Buildkite documentation https://buildkite.com/docs/agent/v3/signed_pipelines
   for more info about signed pipelines.
-  Note that the PS512 and ES512 signature algorithms are nondeterministic and
-  will result in the signature changing on each run. Use EdDSA to avoid drift.
+  Use ES512 for new keys. Avoid EdDSA. Recent advances in cryptanalysis may have
+  weakened the 256-bit elliptic curve it uses.
+  Note that the ES512 and PS512 signature algorithms are nondeterministic. The
+  signature changes on each run. A pipeline that uses these steps shows a diff
+  on each plan.
+  ML-DSA keys aren't supported for signing yet. The Buildkite agent doesn't sign
+  with them either.
 ---
 
 # buildkite_signed_pipeline_steps (Data Source)
@@ -26,8 +31,15 @@ about the JWKS format.
 See the Buildkite [documentation](https://buildkite.com/docs/agent/v3/signed_pipelines)
 for more info about signed pipelines.
 
-Note that the PS512 and ES512 signature algorithms are nondeterministic and
-will result in the signature changing on each run. Use EdDSA to avoid drift.
+Use ES512 for new keys. Avoid EdDSA. Recent advances in cryptanalysis may have
+weakened the 256-bit elliptic curve it uses.
+
+Note that the ES512 and PS512 signature algorithms are nondeterministic. The
+signature changes on each run. A pipeline that uses these steps shows a diff
+on each plan.
+
+ML-DSA keys aren't supported for signing yet. The Buildkite agent doesn't sign
+with them either.
 
 ## Example Usage
 

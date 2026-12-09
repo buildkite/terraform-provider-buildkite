@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+* SUP-9121: `buildkite_signed_pipeline_steps` now rejects ML-DSA keys. The error is "signing pipelines with ML-DSA-65 keys isn't supported yet". The Buildkite agent doesn't sign with ML-DSA keys yet either.
+* SUP-9121: JWKS parsing in `buildkite_signed_pipeline_steps` is stricter. A JWKS now fails to parse if any key has a `use` other than `sig` or `enc`, duplicate JSON members, or invalid UTF-8. As before, any key that fails to parse fails the whole JWKS.
+* SUP-9121: The `buildkite_signed_pipeline_steps` docs now recommend ES512 for new keys instead of EdDSA. This matches the Buildkite agent's signing guidance. ES512 signatures change on each run. Pipelines that use them show a diff on each plan.
+* SUP-9121: Building the provider from source now requires Go 1.27.3 or newer.
+
+### Dependencies
+
+* SUP-9121: Update `github.com/buildkite/go-pipeline` to v0.21.0.
+* SUP-9121: Update `github.com/lestrrat-go/jwx` from v3 to v4.7.1.
+* SUP-9121: Update golangci-lint to v2.15.0.
+
 ## [1.50.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.49.0...v1.50.0)
 
 ### Changed

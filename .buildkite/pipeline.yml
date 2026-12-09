@@ -6,10 +6,10 @@ steps:
       queue: "hosted"
     plugins:
       - docker#v5.15.0:
-          image: "golangci/golangci-lint:v2.11.3"
+          image: "golangci/golangci-lint:v2.15.0"
           always-pull: true
           volumes:
-            - "/.cache/golangci-lint/v2.11.3:/root/.cache"
+            - "/.cache/golangci-lint/v2.15.0:/root/.cache"
 
   - label: vet
     key: vet
