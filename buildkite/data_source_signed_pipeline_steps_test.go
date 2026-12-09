@@ -2,6 +2,7 @@ package buildkite
 
 import (
 	"context"
+	"crypto/mldsa"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,7 +16,8 @@ import (
 	"github.com/buildkite/go-pipeline/jwkutil"
 	"github.com/buildkite/go-pipeline/signature"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
-	"github.com/lestrrat-go/jwx/v3/jwa"
+	"github.com/lestrrat-go/jwx/v4/jwa"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 	"gopkg.in/yaml.v3"
 )
 
@@ -269,6 +271,159 @@ provider "buildkite" {
 			},
 		})
 	})
+
+	t.Run("signed pipeline steps with an ES512 key signs verifiable steps", func(t *testing.T) {
+		t.Parallel()
+
+		es512PrivateJWKS, es512PublicJWKS, err := jwkutil.NewKeyPair(jwksKeyID, jwa.ES512())
+		if err != nil {
+			t.Fatalf("Failed to generate ES512 key pair: %v", err)
+		}
+
+		es512JWKS, err := json.Marshal(es512PrivateJWKS)
+		if err != nil {
+			t.Fatalf("Failed to marshal ES512 JWKS: %v", err)
+		}
+
+		resource.UnitTest(t, resource.TestCase{
+			ProtoV6ProviderFactories: protoV6ProviderFactories(),
+			Steps: []resource.TestStep{
+				{
+					Config: offlineProvider + heredoc.Docf(
+						`
+							data "buildkite_signed_pipeline_steps" "my_signed_steps" {
+							  repository     = %q
+							  jwks           = %q
+							  jwks_key_id    = %q
+							  unsigned_steps = %q
+							}
+						`,
+						repository,
+						es512JWKS,
+						jwksKeyID,
+						steps,
+					),
+					// ES512 signatures are nondeterministic. Verify them with the public
+					// key instead of comparing them to a fixed value.
+					Check: resource.TestCheckResourceAttrWith(
+						"data.buildkite_signed_pipeline_steps.my_signed_steps",
+						"steps",
+						func(got string) error {
+							p, err := pipeline.Parse(strings.NewReader(got))
+							if err != nil {
+								return fmt.Errorf("parse signed steps: %w", err)
+							}
+
+							step, ok := p.Steps[0].(*pipeline.CommandStep)
+							if !ok {
+								return fmt.Errorf("got %T, want *pipeline.CommandStep", p.Steps[0])
+							}
+
+							return signature.VerifyStep(context.Background(), step, es512PublicJWKS, repository, signature.WithEnv(p.Env.ToMap()))
+						},
+					),
+				},
+			},
+		})
+	})
+
+	for _, tc := range []struct {
+		alg    jwa.SignatureAlgorithm
+		params mldsa.Parameters
+	}{
+		{jwa.MLDSA44(), mldsa.MLDSA44()},
+		{jwa.MLDSA65(), mldsa.MLDSA65()},
+		{jwa.MLDSA87(), mldsa.MLDSA87()},
+	} {
+		t.Run(fmt.Sprintf("signed pipeline steps with an %s key fails", tc.alg), func(t *testing.T) {
+			t.Parallel()
+
+			priv, err := mldsa.GenerateKey(tc.params)
+			if err != nil {
+				t.Fatalf("Failed to generate %s key: %v", tc.alg, err)
+			}
+
+			key, err := jwk.Import[jwk.Key](priv)
+			if err != nil {
+				t.Fatalf("Failed to import %s key: %v", tc.alg, err)
+			}
+
+			if err := key.Set(jwk.KeyIDKey, jwksKeyID); err != nil {
+				t.Fatalf("Failed to set key ID: %v", err)
+			}
+
+			mldsaJWKS, err := json.Marshal(key)
+			if err != nil {
+				t.Fatalf("Failed to marshal %s key: %v", tc.alg, err)
+			}
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: protoV6ProviderFactories(),
+				Steps: []resource.TestStep{
+					{
+						Config: offlineProvider + heredoc.Docf(
+							`
+								data "buildkite_signed_pipeline_steps" "my_signed_steps" {
+								  repository     = %q
+								  jwks           = %q
+								  jwks_key_id    = %q
+								  unsigned_steps = %q
+								}
+							`,
+							repository,
+							mldsaJWKS,
+							jwksKeyID,
+							steps,
+						),
+						ExpectError: regexp.MustCompile(regexp.QuoteMeta(
+							fmt.Sprintf("signing pipelines with %s keys isn't supported yet", tc.alg),
+						)),
+					},
+				},
+			})
+		})
+	}
+
+	jwksWithBadKey := fmt.Sprintf(`{"keys":[%s,{"kty":"bogus","kid":"bad-key"}]}`, jwks)
+	jwksWithBadKeyFile := writeToTempFile(t, []byte(jwksWithBadKey))
+
+	// The jwks attribute is checked by the validator. The jwks_file attribute
+	// is only parsed when the data source is read.
+	for _, tc := range []struct {
+		name        string
+		jwksAttr    string
+		expectError string
+	}{
+		{"jwks", fmt.Sprintf("jwks = %q", jwksWithBadKey), "Please provide a valid JSON Web Key Set"},
+		{"jwks_file", fmt.Sprintf("jwks_file = %q", jwksWithBadKeyFile), "Unable to parse JWKS"},
+	} {
+		t.Run(fmt.Sprintf("signed pipeline steps with an unparseable key in %s fails", tc.name), func(t *testing.T) {
+			t.Parallel()
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: protoV6ProviderFactories(),
+				Steps: []resource.TestStep{
+					{
+						Config: offlineProvider + heredoc.Docf(
+							`
+								data "buildkite_signed_pipeline_steps" "my_signed_steps" {
+								  repository     = %q
+								  %s
+								  jwks_key_id    = %q
+								  unsigned_steps = %q
+								}
+							`,
+							repository,
+							tc.jwksAttr,
+							jwksKeyID,
+							steps,
+						),
+						ExpectError: regexp.MustCompile(regexp.QuoteMeta(tc.expectError)),
+					},
+				},
+			})
+		})
+	}
 
 	t.Run("signed pipeline steps with a jwks_file and a jwks fails validation", func(t *testing.T) {
 		t.Parallel()
