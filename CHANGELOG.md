@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.51.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.50.0...v1.51.0)
 
 ### Changed
 
@@ -12,8 +12,9 @@
 ### Dependencies
 
 * SUP-9121: Update `github.com/buildkite/go-pipeline` to v0.21.0.
-* SUP-9121: Update `github.com/lestrrat-go/jwx` from v3 to v4.7.1.
+* SUP-9121: Update `github.com/lestrrat-go/jwx` from v3 to v4.7.2.
 * SUP-9121: Update golangci-lint to v2.15.0.
+* Update the `docker-compose` Buildkite plugin to v5.18.0 and the `docker` plugin to v5.15.0.
 
 ## [1.50.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.49.0...v1.50.0)
 
