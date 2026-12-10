@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+* Add `webhook.token_wo` and `webhook.token_wo_version` to `buildkite_notification_service`, allowing webhook tokens to stay out of plans and state with Terraform 1.11.1 or later.
+
 ## [1.51.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.50.0...v1.51.0)
 
 ### Changed
