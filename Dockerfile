@@ -20,9 +20,7 @@ RUN set -eu; \
         1.26.0_linux_amd64:71bc97e3449abd2d48e1a254e1c757f59382aff90924283605382942aa1aca93 \
         1.26.0_linux_arm64:5bd73b9f68a7fc362a5ff8b33445ffe4815e51b8a9c7edcdfdafe01ab3d22b9e \
         1.49.0_linux_amd64:f6c34b7a27002fd2ff27cfdfc1938dea9b3b5e86bb4d787adf39ceded9ee8416 \
-        1.49.0_linux_arm64:2812ae989d95f51b652e7e2f10c849d3ef9020026602ca54349b43ad867efeaf \
-        1.50.0_linux_amd64:ddffa8fe93c394828040692b418c386848f20e62f6d4376acaeaa4cd797ff8b9 \
-        1.50.0_linux_arm64:11800d8370e22e87b3c532ef207740f0e0afe1893b3e5643706b11ea747190e3; \
+        1.49.0_linux_arm64:2812ae989d95f51b652e7e2f10c849d3ef9020026602ca54349b43ad867efeaf; \
     do \
         target="${entry%%:*}"; \
         case "$target" in *"_linux_${TARGETARCH}") ;; *) continue ;; esac; \

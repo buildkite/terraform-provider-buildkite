@@ -4,7 +4,7 @@ page_title: "buildkite_release_resource Resource - terraform-provider-buildkite"
 subcategory: ""
 description: |-
   ~> Preview: Buildkite Releases is a preview feature and is not yet generally available.
-  Manages a Releases Resource: a named registration of something that gets deployed, such as one service in one environment, with labels and an immutable Deployable binding. No deployment or observed version state is managed. Resources replace buildkite_target, buildkite_component and buildkite_component_instance, which the provider no longer supports: forget those with removed blocks (lifecycle { destroy = false }) and import each Resource by UUID.
+  Manages a Releases Resource: a named registration of something that gets deployed, such as one service in one environment, with labels and an immutable Deployable binding. No deployment or observed version state is managed.
   Destroy archives the registration, preserving history and reserving its name. Create rejects existing active or archived names by default. For manual recovery, unarchive the registration and import its UUID, or set allow_unarchive_on_create = true to restore a matching archived registration. Refresh treats an archived registration as absent; it never unarchives during read. A Deployable binding change requires replacement, which can conflict with the reserved name; choose a different name or manage recovery explicitly. The provider never renames an existing registration to force replacement.
 ---
 
@@ -12,7 +12,7 @@ description: |-
 
 ~> **Preview:** Buildkite Releases is a preview feature and is not yet generally available.
 
-Manages a Releases Resource: a named registration of something that gets deployed, such as one service in one environment, with labels and an immutable Deployable binding. No deployment or observed version state is managed. Resources replace `buildkite_target`, `buildkite_component` and `buildkite_component_instance`, which the provider no longer supports: forget those with `removed` blocks (`lifecycle { destroy = false }`) and import each Resource by UUID.
+Manages a Releases Resource: a named registration of something that gets deployed, such as one service in one environment, with labels and an immutable Deployable binding. No deployment or observed version state is managed.
 
 Destroy archives the registration, preserving history and reserving its name. Create rejects existing active or archived names by default. For manual recovery, unarchive the registration and import its UUID, or set `allow_unarchive_on_create = true` to restore a matching archived registration. Refresh treats an archived registration as absent; it never unarchives during read. A Deployable binding change requires replacement, which can conflict with the reserved name; choose a different name or manage recovery explicitly. The provider never renames an existing registration to force replacement.
 
@@ -68,14 +68,5 @@ In Terraform v1.5.0 and later, use an [`import` block](https://developer.hashico
 import {
   to = buildkite_release_resource.api_production
   id = "01a1b2c3-4d5e-7f60-8a1b-2c3d4e5f6a7b"
-}
-
-# Resources replace buildkite_target, buildkite_component and buildkite_component_instance.
-# Forget those without archiving them, then import each Resource by UUID.
-removed {
-  from = buildkite_component_instance.api
-  lifecycle {
-    destroy = false
-  }
 }
 ```
