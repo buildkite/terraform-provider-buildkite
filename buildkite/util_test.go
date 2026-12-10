@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/vektah/gqlparser/v2/gqlerror"
 )
 
@@ -369,4 +372,34 @@ func TestParseImportIDs(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestNoSurroundingWhitespace(t *testing.T) {
+	cases := map[string]bool{
+		"":             true,
+		"a":            true,
+		":rocket:":     true,
+		"🚀":            true,
+		"#BADA55":      true,
+		":a: :b:":      true,
+		"\u200b":       true, // not Unicode White_Space, so the API keeps it
+		" :rocket:":    false,
+		":rocket: ":    false,
+		" ":            false,
+		"\t#BADA55":    false,
+		"#BADA55\n":    false,
+		"\v:rocket:":   false,
+		":rocket:\x00": false,
+		"\u00a0":       false,
+		"\u3000":       false,
+		"\u0085":       false,
+	}
+	for value, valid := range cases {
+		req := validator.StringRequest{Path: path.Root("emoji"), ConfigValue: types.StringValue(value)}
+		resp := &validator.StringResponse{}
+		noSurroundingWhitespace().ValidateString(t.Context(), req, resp)
+		if resp.Diagnostics.HasError() == valid {
+			t.Errorf("%q: valid = %t, want %t", value, !resp.Diagnostics.HasError(), valid)
+		}
+	}
 }

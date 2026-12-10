@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
 	"github.com/shurcooL/graphql"
@@ -22,7 +24,27 @@ var (
 	activeJobsRegex       = regexp.MustCompile(`(?i)(active\s+(builds|jobs)|running\s+(builds|jobs)|builds?\s+are\s+running|jobs?\s+are\s+running)`)
 	alreadyExistsRegex    = regexp.MustCompile(`(?i)(already\s+been\s+added|already\s+exists)`)
 	transientErrorRegex   = regexp.MustCompile(`(?i)currently\s+busy`)
+	// Matches "" or a value that starts and ends with a non-whitespace character. The class adds \v, NUL,
+	// U+0085 and Unicode spaces to Go's \s, because the API strips or blanks those too.
+	noSurroundingWhitespaceRegex = regexp.MustCompile(`(?s)^([^\s\v\x00\x85\p{Z}](.*[^\s\v\x00\x85\p{Z}])?)?$`)
 )
+
+// noSurroundingWhitespace rejects values with leading or trailing whitespace. The API strips it from
+// attributes such as emoji and color, so the value it reads back would never match the configuration.
+// An empty string is allowed.
+func noSurroundingWhitespace() validator.String {
+	return stringvalidator.RegexMatches(noSurroundingWhitespaceRegex, "must not have leading or trailing whitespace")
+}
+
+// refreshedStringValue returns the state value for an optional string attribute read from the API.
+// The API stores a blank value as null for attributes such as emoji and color, and "" is the way to
+// clear them from configuration. So an empty string in state is kept when the API reports null.
+func refreshedStringValue(current types.String, fromAPI *string) types.String {
+	if fromAPI == nil && !current.IsNull() && current.ValueString() == "" {
+		return current
+	}
+	return types.StringPointerValue(fromAPI)
+}
 
 // isResourceNotFoundError returns true if the error indicates the resource was not found
 func isResourceNotFoundError(err error) bool {

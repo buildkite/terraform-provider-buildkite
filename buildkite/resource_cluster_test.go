@@ -132,6 +132,14 @@ func TestAccBuildkiteClusterResource(t *testing.T) {
 						resource.TestCheckResourceAttr("buildkite_cluster.foo", "color", "#b31625"),
 					),
 				},
+				{
+					// the API reads a cleared emoji and color back as null, so the next plan is empty
+					Config: complex(randNameUpdated, "", ""),
+					Check: resource.ComposeAggregateTestCheckFunc(
+						resource.TestCheckResourceAttr("buildkite_cluster.foo", "emoji", ""),
+						resource.TestCheckResourceAttr("buildkite_cluster.foo", "color", ""),
+					),
+				},
 			},
 		})
 	})
