@@ -53,6 +53,28 @@ func TestSetPipelineModelCloneMirrorURL(t *testing.T) {
 	}
 }
 
+// The API stores a blank emoji as null, so a "" from the plan or state has to survive reading it back
+func TestSetPipelineModelKeepsAnEmptyEmoji(t *testing.T) {
+	emoji := ":buildkite:"
+	cases := []struct {
+		name    string
+		current types.String
+		fromAPI *string
+		want    types.String
+	}{
+		{"empty string read back as null", types.StringValue(""), nil, types.StringValue("")},
+		{"unset stays unset", types.StringNull(), nil, types.StringNull()},
+		{"a value set outside Terraform replaces the empty string", types.StringValue(""), &emoji, types.StringValue(emoji)},
+	}
+	for _, c := range cases {
+		model := pipelineResourceModel{Emoji: c.current}
+		setPipelineModel(&model, &PipelineFields{Emoji: c.fromAPI})
+		if !model.Emoji.Equal(c.want) {
+			t.Errorf("%s: got %s, want %s", c.name, model.Emoji, c.want)
+		}
+	}
+}
+
 func TestPipelineUpdateInputClearsCloneMirrorURLWithNull(t *testing.T) {
 	payload, err := json.Marshal(PipelineUpdateInput{})
 	if err != nil {

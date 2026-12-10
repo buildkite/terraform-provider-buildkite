@@ -534,6 +534,25 @@ func TestUnitBuildkiteClusterClearsTheAgentTracingServiceWithAnEmptyString(t *te
 	})
 }
 
+// The fake reads emoji and color back as null, as the API does for a blank value
+func TestUnitBuildkiteClusterKeepsAnEmptyEmojiAndColor(t *testing.T) {
+	server, _ := newFakeClusterAPI(t)
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories(),
+		Steps: []resource.TestStep{{
+			Config: fakeClusterConfig(server, "emoji = \"\"\ncolor = \"\""),
+			ConfigPlanChecks: resource.ConfigPlanChecks{
+				PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+			},
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("buildkite_cluster.test", "emoji", ""),
+				resource.TestCheckResourceAttr("buildkite_cluster.test", "color", ""),
+			),
+		}},
+	})
+}
+
 // A new cluster has no selection to clear, so "" is created without the key, which an organization
 // without agent tracing would refuse
 func TestUnitBuildkiteClusterCreatesWithAnEmptyAgentTracingService(t *testing.T) {

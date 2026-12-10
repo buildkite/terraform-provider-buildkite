@@ -105,10 +105,12 @@ func (c *clusterResource) Schema(ctx context.Context, req resource.SchemaRequest
 					An emoji to use with the Cluster, this can either be set using :buildkite: notation, or with the
 					emoji itself, such as 🚀.
 				`),
+				Validators: []validator.String{noSurroundingWhitespace()},
 			},
 			"color": resource_schema.StringAttribute{
 				Optional:            true,
 				MarkdownDescription: "A color representation of the Cluster. Accepts hex codes, eg #BADA55.",
+				Validators:          []validator.String{noSurroundingWhitespace()},
 			},
 			"agent_tracing_service_uuid": resource_schema.StringAttribute{
 				Optional: true,
@@ -462,8 +464,8 @@ func updateClusterResourceState(state *clusterResourceModel, res getNodeNodeClus
 	state.UUID = types.StringValue(res.Uuid)
 	state.Name = types.StringValue(res.Name)
 	state.Description = types.StringPointerValue(res.Description)
-	state.Emoji = types.StringPointerValue(res.Emoji)
-	state.Color = types.StringPointerValue(res.Color)
+	state.Emoji = refreshedStringValue(state.Emoji, res.Emoji)
+	state.Color = refreshedStringValue(state.Color, res.Color)
 	state.AgentTracingServiceUUID = agentTracingServiceUUIDFromAPI(res.AgentTracingServiceUuid, state.AgentTracingServiceUUID)
 }
 

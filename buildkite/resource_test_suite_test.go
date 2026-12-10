@@ -496,7 +496,7 @@ func TestAccBuildkiteTestSuiteResource(t *testing.T) {
 		`, name, name)
 	}
 
-	testSuiteWithAllAttributes := func(name, applicationName, color, oidcPolicy string) string {
+	testSuiteWithAllAttributes := func(name, emoji, applicationName, color, oidcPolicy string) string {
 		return fmt.Sprintf(`
 		provider "buildkite" {
 			timeouts = {
@@ -516,13 +516,13 @@ func TestAccBuildkiteTestSuiteResource(t *testing.T) {
 		resource "buildkite_test_suite" "suite" {
 			name = "%s-suite"
 			default_branch = "main"
-			emoji = ":buildkite:"
+			emoji = "%s"
 			application_name = "%s"
 			color = "%s"
 			oidc_policy = %q
 			team_owner_id = resource.buildkite_team.team.id
 		}
-		`, name, name, applicationName, color, oidcPolicy)
+		`, name, name, emoji, applicationName, color, oidcPolicy)
 	}
 
 	testSuiteWithTwoTeams := func(name string) string {
@@ -651,11 +651,11 @@ func TestAccBuildkiteTestSuiteResource(t *testing.T) {
 			CheckDestroy:             testTestSuiteDestroy,
 			Steps: []resource.TestStep{
 				{
-					Config: testSuiteWithAllAttributes(randName, "My App", "#BADA55", oidcPolicy),
+					Config: testSuiteWithAllAttributes(randName, ":buildkite:", "My App", "#BADA55", oidcPolicy),
 					Check:  check("My App", "#BADA55", oidcPolicy),
 				},
 				{
-					Config: testSuiteWithAllAttributes(randName, "My Updated App", "#B2ECF7", updatedOidcPolicy),
+					Config: testSuiteWithAllAttributes(randName, ":buildkite:", "My Updated App", "#B2ECF7", updatedOidcPolicy),
 					Check:  check("My Updated App", "#B2ECF7", updatedOidcPolicy),
 				},
 				{
@@ -671,9 +671,10 @@ func TestAccBuildkiteTestSuiteResource(t *testing.T) {
 				},
 				{
 					// explicitly empty attributes clear the server values
-					Config: testSuiteWithAllAttributes(randName, "", "", ""),
+					Config: testSuiteWithAllAttributes(randName, "", "", "", ""),
 					Check: resource.ComposeAggregateTestCheckFunc(
 						checkTestSuiteExists("buildkite_test_suite.suite", &suite),
+						resource.TestCheckResourceAttr("buildkite_test_suite.suite", "emoji", ""),
 						resource.TestCheckResourceAttr("buildkite_test_suite.suite", "application_name", ""),
 						resource.TestCheckResourceAttr("buildkite_test_suite.suite", "color", ""),
 						resource.TestCheckResourceAttr("buildkite_test_suite.suite", "oidc_policy", ""),

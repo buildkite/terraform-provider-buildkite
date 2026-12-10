@@ -307,6 +307,8 @@ func (p *pipelineResource) Create(ctx context.Context, req resource.CreateReques
 	}
 	log.Printf("Successfully created pipeline with id '%s'.", response.PipelineCreate.Pipeline.Id)
 
+	// Seed emoji from the plan first, so setPipelineModel keeps a "" that the API reads back as null
+	state.Emoji = plan.Emoji
 	setPipelineModel(&state, &response.PipelineCreate.Pipeline)
 	state.DefaultTeamId = plan.DefaultTeamId
 
@@ -742,6 +744,7 @@ func (*pipelineResource) Schema(ctx context.Context, req resource.SchemaRequest,
 			"emoji": schema.StringAttribute{
 				Optional:            true,
 				MarkdownDescription: "An emoji that represents this pipeline.",
+				Validators:          []validator.String{noSurroundingWhitespace()},
 			},
 			"github_webhooks_enabled": schema.BoolAttribute{
 				Optional: true,
@@ -1509,6 +1512,8 @@ func (p *pipelineResource) Update(ctx context.Context, req resource.UpdateReques
 
 	useSlugValue = response.PipelineUpdate.Pipeline.Slug
 
+	// Seed emoji from the plan first, so setPipelineModel keeps a "" that the API reads back as null
+	state.Emoji = plan.Emoji
 	setPipelineModel(&state, &response.PipelineUpdate.Pipeline)
 	// The updatePipeline response predates the archive and unarchive mutations either side of it,
 	// so its archived field reflects the old state. Carry across what the unarchive above already
@@ -1732,7 +1737,7 @@ func setPipelineModel(model *pipelineResourceModel, data pipelineResponse) {
 	model.DefaultBranch = types.StringValue(data.GetDefaultBranch())
 	model.DefaultTimeoutInMinutes = types.Int64PointerValue(defaultTimeoutInMinutes)
 	model.Description = types.StringValue(data.GetDescription())
-	model.Emoji = types.StringPointerValue(data.GetEmoji())
+	model.Emoji = refreshedStringValue(model.Emoji, data.GetEmoji())
 	model.Id = types.StringValue(data.GetId())
 	model.MaximumTimeoutInMinutes = types.Int64PointerValue(maximumTimeoutInMinutes)
 	model.Name = types.StringValue(data.GetName())

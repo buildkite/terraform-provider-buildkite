@@ -78,18 +78,6 @@ func stateStringValue(planned types.String, fromAPI *string) types.String {
 	return planned
 }
 
-// refreshedStringValue returns the state value for an optional+computed string
-// attribute refreshed from the API. An explicit empty string in state is
-// preserved when the API reports the attribute as null: the server coerces
-// blank values (eg color) to null, and "" is the documented way to clear these
-// attributes from configuration.
-func refreshedStringValue(current types.String, fromAPI *string) types.String {
-	if fromAPI == nil && !current.IsNull() && current.ValueString() == "" {
-		return current
-	}
-	return types.StringPointerValue(fromAPI)
-}
-
 func newTestSuiteResource() resource.Resource {
 	return &testSuiteResource{}
 }
@@ -409,6 +397,7 @@ func (ts *testSuiteResource) Schema(ctx context.Context, req resource.SchemaRequ
 			"emoji": schema.StringAttribute{
 				MarkdownDescription: "The emoji associated with this test suite, eg :buildkite:",
 				Optional:            true,
+				Validators:          []validator.String{noSurroundingWhitespace()},
 			},
 			"flaky_detection": schema.BoolAttribute{
 				MarkdownDescription: "Whether to create the default flaky-detection workflow and `flaky` label when the suite is created. " +
@@ -447,8 +436,9 @@ func (ts *testSuiteResource) Schema(ctx context.Context, req resource.SchemaRequ
 			"color": schema.StringAttribute{
 				MarkdownDescription: "The hex color code for the test suite navatar, eg #BADA55. " +
 					"If omitted, the value is left unmanaged by Terraform; set it to an empty string to clear it.",
-				Optional: true,
-				Computed: true,
+				Optional:   true,
+				Computed:   true,
+				Validators: []validator.String{noSurroundingWhitespace()},
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.UseStateForUnknown(),
 				},
@@ -725,5 +715,5 @@ func setTestSuiteModel(testSuiteModel *testSuiteModel, suite *getTestSuiteSuite)
 	testSuiteModel.Slug = types.StringValue(suite.Slug)
 	testSuiteModel.UUID = types.StringValue(suite.Uuid)
 	testSuiteModel.DefaultBranch = types.StringValue(suite.DefaultBranch)
-	testSuiteModel.Emoji = types.StringPointerValue(suite.Emoji)
+	testSuiteModel.Emoji = refreshedStringValue(testSuiteModel.Emoji, suite.Emoji)
 }

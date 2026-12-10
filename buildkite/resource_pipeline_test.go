@@ -1180,6 +1180,39 @@ func TestAccBuildkitePipelineResource(t *testing.T) {
 		})
 	})
 
+	t.Run("empty emoji is kept when the API reads it back as null", func(t *testing.T) {
+		pipelineName := testAccResourceName()
+		config := func(emoji string) string {
+			return fmt.Sprintf(`
+				resource "buildkite_pipeline" "pipeline" {
+					name = "%s"
+					repository = "https://github.com/buildkite/terraform-provider-buildkite.git"
+					emoji = "%s"
+				}
+			`, pipelineName, emoji)
+		}
+
+		resource.ParallelTest(t, resource.TestCase{
+			PreCheck:                 func() { testAccPreCheck(t) },
+			ProtoV6ProviderFactories: protoV6ProviderFactories(),
+			CheckDestroy:             testAccCheckPipelineDestroyFunc,
+			Steps: []resource.TestStep{
+				{
+					Config: config(""),
+					Check:  resource.TestCheckResourceAttr("buildkite_pipeline.pipeline", "emoji", ""),
+				},
+				{
+					Config: config(":buildkite:"),
+					Check:  resource.TestCheckResourceAttr("buildkite_pipeline.pipeline", "emoji", ":buildkite:"),
+				},
+				{
+					Config: config(""),
+					Check:  resource.TestCheckResourceAttr("buildkite_pipeline.pipeline", "emoji", ""),
+				},
+			},
+		})
+	})
+
 	t.Run("manages github webhooks", func(t *testing.T) {
 		pipelineName := testAccResourceName()
 		clusterName := testAccResourceName()
