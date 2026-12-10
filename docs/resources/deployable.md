@@ -4,7 +4,7 @@ page_title: "buildkite_deployable Resource - terraform-provider-buildkite"
 subcategory: ""
 description: |-
   ~> Preview: Buildkite Releases is a preview feature and is not yet generally available.
-  Manages a Releases Deployable registration, not build job artifacts or Version publications. Provider 1.49.0 called this resource buildkite_deployment_artifact. To keep an existing registration, rename the resource and add a moved block from buildkite_deployment_artifact.<name> to buildkite_deployable.<name>. Rename artifact_uuid to deployable_uuid on buildkite_component; existing state is upgraded automatically.
+  Manages a Releases Deployable registration, not build job artifacts or Version publications. Provider 1.49.0 called this resource buildkite_deployment_artifact. To keep an existing registration, rename the resource and add a moved block from buildkite_deployment_artifact.<name> to buildkite_deployable.<name>.
   Destroy archives the registration, preserving history and reserving its name. Create rejects existing active or archived names by default. For manual recovery, unarchive the registration and import its UUID, or set allow_unarchive_on_create = true to restore a matching archived registration. Refresh treats an archived registration as absent; it never unarchives during read.
 ---
 
@@ -12,7 +12,7 @@ description: |-
 
 ~> **Preview:** Buildkite Releases is a preview feature and is not yet generally available.
 
-Manages a Releases Deployable registration, not build job artifacts or Version publications. Provider 1.49.0 called this resource `buildkite_deployment_artifact`. To keep an existing registration, rename the resource and add a `moved` block from `buildkite_deployment_artifact.<name>` to `buildkite_deployable.<name>`. Rename `artifact_uuid` to `deployable_uuid` on `buildkite_component`; existing state is upgraded automatically.
+Manages a Releases Deployable registration, not build job artifacts or Version publications. Provider 1.49.0 called this resource `buildkite_deployment_artifact`. To keep an existing registration, rename the resource and add a `moved` block from `buildkite_deployment_artifact.<name>` to `buildkite_deployable.<name>`.
 
 Destroy archives the registration, preserving history and reserving its name. Create rejects existing active or archived names by default. For manual recovery, unarchive the registration and import its UUID, or set `allow_unarchive_on_create = true` to restore a matching archived registration. Refresh treats an archived registration as absent; it never unarchives during read.
 
