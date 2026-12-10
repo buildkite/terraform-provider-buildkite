@@ -17,7 +17,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwa"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 	"gopkg.in/yaml.v3"
 )
 
@@ -61,8 +62,15 @@ func (s *signedPipelineStepsDataSource) Schema(
 				See the Buildkite [documentation](https://buildkite.com/docs/agent/v3/signed_pipelines)
 				for more info about signed pipelines.
 
-				Note that the PS512 and ES512 signature algorithms are nondeterministic and
-				will result in the signature changing on each run. Use EdDSA to avoid drift.
+				Use ES512 for new keys. Avoid EdDSA. Recent advances in cryptanalysis may have
+				weakened the 256-bit elliptic curve it uses.
+
+				Note that the ES512 and PS512 signature algorithms are nondeterministic. The
+				signature changes on each run. A pipeline that uses these steps shows a diff
+				on each plan.
+
+				ML-DSA keys aren't supported for signing yet. The Buildkite agent doesn't sign
+				with them either.
 			`,
 			"`buildkite_pipeline`",
 		),
@@ -193,7 +201,8 @@ func (s *signedPipelineStepsDataSource) Read(
 		}
 	}
 
-	jwks, err := jwk.Parse(jwksContents)
+	// Reject the whole JWKS if any key fails to parse.
+	jwks, err := jwk.Parse(jwksContents, jwk.WithStrictKeySetParsing(true))
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to parse JWKS", err.Error())
 		return
@@ -219,6 +228,18 @@ func (s *signedPipelineStepsDataSource) Read(
 			)
 			return
 		}
+	}
+
+	// The agent doesn't sign pipelines with ML-DSA (AKP) keys yet. Their
+	// signatures are too large for Buildkite to store well. Match the agent
+	// until it supports them. See https://github.com/buildkite/agent/pull/4791
+	if key.KeyType() == jwa.AKP() {
+		alg, _ := key.Algorithm()
+		resp.Diagnostics.AddError(
+			"Unsupported signing key",
+			fmt.Sprintf("signing pipelines with %s keys isn't supported yet", alg),
+		)
+		return
 	}
 
 	// SignSteps only sees command steps, so apply pipeline-level checkout first.
