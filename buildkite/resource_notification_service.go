@@ -58,14 +58,16 @@ type notificationServiceResourceModel struct {
 }
 
 type notificationServiceWebhookModel struct {
-	URL          types.String `tfsdk:"url"`
-	URLWO        types.String `tfsdk:"url_wo"`
-	URLWOVersion types.Int64  `tfsdk:"url_wo_version"`
-	Token        types.String `tfsdk:"token"`
-	TokenMode    types.String `tfsdk:"token_mode"`
-	Version      types.Int64  `tfsdk:"version"`
-	Events       types.Set    `tfsdk:"events"`
-	TLSVerify    types.Bool   `tfsdk:"tls_verify"`
+	URL            types.String `tfsdk:"url"`
+	URLWO          types.String `tfsdk:"url_wo"`
+	URLWOVersion   types.Int64  `tfsdk:"url_wo_version"`
+	Token          types.String `tfsdk:"token"`
+	TokenWO        types.String `tfsdk:"token_wo"`
+	TokenWOVersion types.Int64  `tfsdk:"token_wo_version"`
+	TokenMode      types.String `tfsdk:"token_mode"`
+	Version        types.Int64  `tfsdk:"version"`
+	Events         types.Set    `tfsdk:"events"`
+	TLSVerify      types.Bool   `tfsdk:"tls_verify"`
 }
 
 type notificationServiceAWSEventBridgeModel struct {
@@ -286,7 +288,28 @@ func notificationServiceWebhookSchema() schema.SingleNestedAttribute {
 				Optional:            true,
 				Computed:            true,
 				Sensitive:           true,
-				MarkdownDescription: "The token used to authenticate webhook deliveries. The API generates one when omitted.",
+				MarkdownDescription: "The token used to authenticate webhook deliveries. The API generates one when omitted. Stored in Terraform state; use `token_wo` to keep the token out of state.",
+				Validators: []validator.String{
+					stringvalidator.ConflictsWith(path.MatchRelative().AtParent().AtName("token_wo")),
+				},
+			},
+			"token_wo": schema.StringAttribute{
+				Optional:            true,
+				WriteOnly:           true,
+				Sensitive:           true,
+				MarkdownDescription: "The token used to authenticate webhook deliveries, without storing it in Terraform plans or state. Requires Terraform 1.11.1 or later and `token_wo_version`. Conflicts with `token`. Sent on creation and when `token_wo_version` changes; changes made outside Terraform cannot be detected.",
+				Validators: []validator.String{
+					stringvalidator.LengthAtLeast(1),
+					stringvalidator.AlsoRequires(path.MatchRelative().AtParent().AtName("token_wo_version")),
+				},
+			},
+			"token_wo_version": schema.Int64Attribute{
+				Optional:            true,
+				MarkdownDescription: "A positive version number for `token_wo`. Set it initially and increment it whenever the token changes. This number is stored in state; the token is not. Requires `token_wo`.",
+				Validators: []validator.Int64{
+					int64validator.AtLeast(1),
+					int64validator.AlsoRequires(path.MatchRelative().AtParent().AtName("token_wo")),
+				},
 			},
 			"token_mode": schema.StringAttribute{
 				Optional:            true,
@@ -503,6 +526,13 @@ func (r *notificationServiceResource) ModifyPlan(ctx context.Context, req resour
 		return
 	}
 
+	// The framework plans a computed attribute that the configuration omits as
+	// unknown. With token_wo_version the token never enters state, so null is the
+	// accurate plan, and Terraform fails an apply that returns a token.
+	if config.Webhook != nil && !config.Webhook.TokenWOVersion.IsNull() {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("webhook").AtName("token"), types.StringNull())...)
+	}
+
 	if !req.State.Raw.IsNull() {
 		return
 	}
@@ -561,6 +591,7 @@ func (r *notificationServiceResource) Create(ctx context.Context, req resource.C
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if plan.Webhook != nil {
 		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("webhook").AtName("url_wo"), &plan.Webhook.URLWO)...)
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("webhook").AtName("token_wo"), &plan.Webhook.TokenWO)...)
 	}
 	if resp.Diagnostics.HasError() {
 		return
@@ -653,6 +684,7 @@ func (r *notificationServiceResource) Update(ctx context.Context, req resource.U
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if plan.Webhook != nil {
 		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("webhook").AtName("url_wo"), &plan.Webhook.URLWO)...)
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("webhook").AtName("token_wo"), &plan.Webhook.TokenWO)...)
 	}
 	if resp.Diagnostics.HasError() {
 		return
@@ -822,6 +854,7 @@ func (m notificationServiceResourceModel) settingsCreatePayload(ctx context.Cont
 		addNotificationServiceString(settings, "url", m.Webhook.URL)
 		addNotificationServiceString(settings, "url", m.Webhook.URLWO)
 		addNotificationServiceString(settings, "token", m.Webhook.Token)
+		addNotificationServiceString(settings, "token", m.Webhook.TokenWO)
 		addNotificationServiceString(settings, "token_mode", m.Webhook.TokenMode)
 		addNotificationServiceInt64(settings, "version", m.Webhook.Version)
 		addNotificationServiceBool(settings, "tls_verify", m.Webhook.TLSVerify)
@@ -899,7 +932,13 @@ func (m notificationServiceResourceModel) settingsUpdatePayload(ctx context.Cont
 		} else {
 			addChangedNotificationServiceString(settings, "url", m.Webhook.URL, state.Webhook.URL)
 		}
-		addChangedNotificationServiceString(settings, "token", m.Webhook.Token, state.Webhook.Token)
+		if !m.Webhook.TokenWOVersion.IsNull() {
+			if !m.Webhook.TokenWOVersion.Equal(state.Webhook.TokenWOVersion) {
+				addNotificationServiceString(settings, "token", m.Webhook.TokenWO)
+			}
+		} else {
+			addChangedNotificationServiceString(settings, "token", m.Webhook.Token, state.Webhook.Token)
+		}
 		addChangedNotificationServiceString(settings, "token_mode", m.Webhook.TokenMode, state.Webhook.TokenMode)
 		addChangedNotificationServiceInt64(settings, "version", m.Webhook.Version, state.Webhook.Version)
 		addChangedNotificationServiceBool(settings, "tls_verify", m.Webhook.TLSVerify, state.Webhook.TLSVerify)
@@ -1091,9 +1130,10 @@ func (m *notificationServiceResourceModel) applyWebhookAPISettings(ctx context.C
 	if m.Webhook == nil {
 		return nil
 	}
-	// State is saved even when decoding fails. Clear the credential first because
+	// State is saved even when decoding fails. Clear the credentials first because
 	// the framework can skip write-only nullification when returning an error.
 	m.Webhook.URLWO = types.StringNull()
+	m.Webhook.TokenWO = types.StringNull()
 	var settings notificationServiceWebhookAPISettings
 	if err := json.Unmarshal(raw, &settings); err != nil {
 		return notificationServiceSettingsDiagnostic(notificationServiceProviderWebhook, err)
@@ -1107,15 +1147,23 @@ func (m *notificationServiceResourceModel) applyWebhookAPISettings(ctx context.C
 	if !m.Webhook.URL.IsNull() && m.Webhook.URLWOVersion.IsNull() {
 		url = types.StringPointerValue(settings.URL)
 	}
+	// The API returns the token in full. A write-only configuration must not copy
+	// it into the ordinary token attribute.
+	token := types.StringNull()
+	if m.Webhook.TokenWOVersion.IsNull() {
+		token = types.StringPointerValue(settings.Token)
+	}
 	m.Webhook = &notificationServiceWebhookModel{
-		URL:          url,
-		URLWO:        types.StringNull(),
-		URLWOVersion: m.Webhook.URLWOVersion,
-		Token:        types.StringPointerValue(settings.Token),
-		TokenMode:    types.StringPointerValue(settings.TokenMode),
-		Version:      types.Int64PointerValue(settings.Version),
-		Events:       events,
-		TLSVerify:    types.BoolPointerValue(settings.TLSVerify),
+		URL:            url,
+		URLWO:          types.StringNull(),
+		URLWOVersion:   m.Webhook.URLWOVersion,
+		Token:          token,
+		TokenWO:        types.StringNull(),
+		TokenWOVersion: m.Webhook.TokenWOVersion,
+		TokenMode:      types.StringPointerValue(settings.TokenMode),
+		Version:        types.Int64PointerValue(settings.Version),
+		Events:         events,
+		TLSVerify:      types.BoolPointerValue(settings.TLSVerify),
 	}
 	return diags
 }
