@@ -2,7 +2,7 @@ terraform {
   required_providers {
     buildkite = {
       source  = "buildkite/buildkite"
-      version = "1.49.0"
+      version = "1.50.0"
     }
   }
 }
