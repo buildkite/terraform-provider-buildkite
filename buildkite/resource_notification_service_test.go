@@ -1072,6 +1072,7 @@ type notificationServiceTestAPI struct {
 	scope                string
 	scopeUUIDs           []string
 	webhookURL           string
+	webhookToken         string
 	awsRegion            string
 	awsAccountID         string
 	includeBuildMetadata *string
@@ -1087,6 +1088,7 @@ func newNotificationServiceTestAPI(t *testing.T) *notificationServiceTestAPI {
 		scope:        "all",
 		scopeUUIDs:   []string{},
 		webhookURL:   "https://example.test/hook",
+		webhookToken: "terraform-secret",
 		awsRegion:    "us-east-1",
 		awsAccountID: "123456789012",
 	}
@@ -1168,6 +1170,9 @@ func (api *notificationServiceTestAPI) applyRequestBody(body map[string]any) {
 		if url, ok := settings["url"].(string); ok {
 			api.webhookURL = url
 		}
+		if token, ok := settings["token"].(string); ok {
+			api.webhookToken = token
+		}
 		if region, ok := settings["aws_region"].(string); ok {
 			api.awsRegion = region
 		}
@@ -1194,6 +1199,7 @@ func (api *notificationServiceTestAPI) writeResponse(w http.ResponseWriter, stat
 			return
 		}
 		settings["url"] = api.webhookURL
+		settings["token"] = api.webhookToken
 		encoded, err := json.Marshal(settings)
 		if err != nil {
 			api.t.Errorf("encode webhook settings: %v", err)
