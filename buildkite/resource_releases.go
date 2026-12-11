@@ -106,8 +106,7 @@ func (r *releasesResource) Schema(ctx context.Context, req resource.SchemaReques
 			"Provider 1.49.0 called this resource `buildkite_deployment_artifact`. To keep an existing registration, rename the resource and add a `moved` block from `buildkite_deployment_artifact.<name>` to `buildkite_deployable.<name>`."
 	case "release_resource":
 		description = "Manages a Releases Resource: a named registration of something that gets deployed, such as one service in one environment, with labels and an immutable Deployable binding. " +
-			"No deployment or observed version state is managed. " +
-			"Resources replace `buildkite_target`, `buildkite_component` and `buildkite_component_instance`, which the provider no longer supports: forget those with `removed` blocks (`lifecycle { destroy = false }`) and import each Resource by UUID."
+			"No deployment or observed version state is managed."
 		attrs["labels"] = schema.MapAttribute{
 			Optional:            true,
 			Computed:            true,

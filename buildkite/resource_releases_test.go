@@ -30,11 +30,10 @@ type fakeReleasesAPI struct {
 	t       *testing.T
 	mu      sync.Mutex
 	records map[string]map[string]any
-	nextIDs map[string]string // A route's next created UUID, when a test needs to know it in advance.
 }
 
 func newFakeReleasesAPI(t *testing.T) (*httptest.Server, *fakeReleasesAPI) {
-	a := &fakeReleasesAPI{t: t, records: map[string]map[string]any{}, nextIDs: map[string]string{}}
+	a := &fakeReleasesAPI{t: t, records: map[string]map[string]any{}}
 	s := httptest.NewServer(a)
 	t.Cleanup(s.Close)
 	return s, a
@@ -42,10 +41,6 @@ func newFakeReleasesAPI(t *testing.T) (*httptest.Server, *fakeReleasesAPI) {
 
 func (a *fakeReleasesAPI) seed(route, name string, extra map[string]any) string {
 	id := uuid.NewString()
-	if next, ok := a.nextIDs[route]; ok {
-		id = next
-		delete(a.nextIDs, route)
-	}
 	record := map[string]any{"id": id, "graphql_id": "opaque-graphql-" + id, "name": name, "archived_at": nil, "created_at": "2026-11-18T00:00:00Z"}
 	for k, v := range extra {
 		record[k] = v
@@ -54,9 +49,9 @@ func (a *fakeReleasesAPI) seed(route, name string, extra map[string]any) string 
 	return id
 }
 
-func (a *fakeReleasesAPI) named(route, name, target string) map[string]any {
+func (a *fakeReleasesAPI) named(route, name string) map[string]any {
 	for key, record := range a.records {
-		if strings.HasPrefix(key, route+"/") && record["name"] == name && (route != "component-instances" || record["target_id"] == target) {
+		if strings.HasPrefix(key, route+"/") && record["name"] == name {
 			return record
 		}
 	}
@@ -85,7 +80,7 @@ func (a *fakeReleasesAPI) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		parts[0] = "deployables"
 	}
 	route := parts[0]
-	if !slices.Contains([]string{"deployables", "targets", "components", "component-instances", "releases/resources"}, route) {
+	if !slices.Contains([]string{"deployables", "releases/resources"}, route) {
 		a.t.Errorf("unexpected route: %s", req.URL.Path)
 		http.NotFound(w, req)
 		return
@@ -108,18 +103,10 @@ func (a *fakeReleasesAPI) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		return false
 	}
-	if ref, ok := body["artifact"]; ok && route == "components" {
-		body["deployable"] = ref
-		delete(body, "artifact")
-	}
 	if req.Method == http.MethodPost && len(parts) == 1 {
 		allowed := []string{"name"}
 		extra := map[string]any{}
-		switch route {
-		case "targets":
-			allowed = append(allowed, "labels")
-			extra["labels"] = body["labels"]
-		case "releases/resources":
+		if route == "releases/resources" {
 			allowed = append(allowed, "deployable", "labels")
 			ref, _ := body["deployable"].(map[string]any)
 			deployable := a.records["deployables/"+strings.ToLower(fmt.Sprint(ref["id"]))]
@@ -129,28 +116,6 @@ func (a *fakeReleasesAPI) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 			extra["deployable"] = map[string]any{"id": deployable["id"], "graphql_id": deployable["graphql_id"], "name": deployable["name"]}
 			extra["labels"] = body["labels"]
-		case "components":
-			allowed = append(allowed, "deployable")
-			ref, _ := body["deployable"].(map[string]any)
-			deployable := a.records["deployables/"+strings.ToLower(fmt.Sprint(ref["id"]))]
-			if deployable == nil || deployable["archived_at"] != nil {
-				w.WriteHeader(http.StatusConflict)
-				return
-			}
-			extra["deployable"] = map[string]any{"id": deployable["id"], "graphql_id": deployable["graphql_id"], "name": deployable["name"]}
-			extra["artifact"] = extra["deployable"]
-		case "component-instances":
-			allowed = append(allowed, "target_id", "component_name")
-			target := a.records["targets/"+strings.ToLower(fmt.Sprint(body["target_id"]))]
-			component := a.named("components", fmt.Sprint(body["component_name"]), "")
-			if target == nil || component == nil || target["archived_at"] != nil || component["archived_at"] != nil {
-				w.WriteHeader(http.StatusConflict)
-				return
-			}
-			extra["target_id"], extra["component_id"] = target["id"], component["id"]
-			if _, ok := body["name"]; !ok {
-				body["name"] = component["name"]
-			}
 		}
 		if rejectUnknown(allowed...) {
 			return
@@ -160,7 +125,7 @@ func (a *fakeReleasesAPI) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			return
 		}
-		if a.named(route, name, strings.ToLower(fmt.Sprint(body["target_id"]))) != nil {
+		if a.named(route, name) != nil {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
@@ -171,11 +136,8 @@ func (a *fakeReleasesAPI) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	var record map[string]any
 	if len(parts) >= 3 && parts[1] == "by-id" {
 		record = a.records[route+"/"+parts[2]]
-		if len(parts) == 5 && parts[3] == "instances" {
-			record = a.named("component-instances", parts[4], parts[2])
-		}
 	} else if len(parts) == 2 {
-		record = a.named(route, parts[1], "")
+		record = a.named(route, parts[1])
 	}
 	if record == nil {
 		http.NotFound(w, req)
@@ -186,14 +148,14 @@ func (a *fakeReleasesAPI) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		writeFakeJSON(w, http.StatusOK, record)
 	case req.Method == http.MethodPatch && len(parts) == 3 && parts[1] == "by-id":
 		allowed := []string{"name"}
-		if route == "targets" || route == "releases/resources" {
+		if route == "releases/resources" {
 			allowed = append(allowed, "labels")
 		}
 		if rejectUnknown(allowed...) {
 			return
 		}
 		if name, exists := body["name"]; exists {
-			other := a.named(route, fmt.Sprint(name), fmt.Sprint(record["target_id"]))
+			other := a.named(route, fmt.Sprint(name))
 			if other != nil && other["id"] != record["id"] {
 				w.WriteHeader(http.StatusConflict)
 				return
@@ -214,18 +176,7 @@ func (a *fakeReleasesAPI) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		if parts[3] == "archive" {
 			record["archived_at"] = "2026-11-18T01:00:00Z"
-			if route == "targets" {
-				for _, instance := range a.records {
-					if instance["target_id"] == record["id"] && instance["archived_at"] == nil {
-						instance["archived_at"] = record["archived_at"]
-					}
-				}
-			}
 		} else {
-			if route == "component-instances" && a.records["targets/"+fmt.Sprint(record["target_id"])]["archived_at"] != nil {
-				w.WriteHeader(http.StatusConflict)
-				return
-			}
 			record["archived_at"] = nil
 		}
 		writeFakeJSON(w, http.StatusOK, record)
@@ -375,115 +326,6 @@ resource "buildkite_deployment_artifact" "image" {
 					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
 				Check: resource.TestCheckResourceAttrPtr("buildkite_deployable.image", "uuid", &deployableUUID),
-			},
-		},
-	})
-}
-
-// A configuration written for provider 1.50.0 moves onto Resources by importing an
-// existing Resource that has the Component Instance's UUID and forgetting the removed
-// resource types, without creating or archiving anything.
-func TestReleasesMigrateRegistrationsToResources(t *testing.T) {
-	server, api := newFakeReleasesAPI(t)
-	provider := fakeWorkloadIdentityProvider(server)
-	instance := uuid.NewString()
-	api.nextIDs["component-instances"] = instance
-	migrated := provider + fmt.Sprintf(`
-resource "buildkite_deployable" "image" {
-  name = "checkout-image"
-}
-import {
-  to = buildkite_release_resource.migrated
-  id = %q
-}
-resource "buildkite_release_resource" "migrated" {
-  name            = "checkout-blue"
-  deployable_uuid = buildkite_deployable.image.uuid
-  labels          = { env = "staging", region = "eu" }
-}
-removed {
-  from = buildkite_target.checkout
-  lifecycle { destroy = false }
-}
-removed {
-  from = buildkite_component.web
-  lifecycle { destroy = false }
-}
-removed {
-  from = buildkite_component_instance.web
-  lifecycle { destroy = false }
-}
-`, instance)
-	var deployable string
-	resource.UnitTest(t, resource.TestCase{
-		TerraformVersionChecks: []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_7_0)},
-		Steps: []resource.TestStep{
-			{
-				ExternalProviders: map[string]resource.ExternalProvider{"buildkite": {Source: "buildkite/buildkite", VersionConstraint: "1.50.0"}},
-				Config: provider + `
-resource "buildkite_deployable" "image" {
-  name = "checkout-image"
-}
-resource "buildkite_component" "web" {
-  name            = "web"
-  deployable_uuid = buildkite_deployable.image.uuid
-}
-resource "buildkite_target" "checkout" {
-  name   = "checkout"
-  labels = { env = "staging", region = "eu" }
-}
-resource "buildkite_component_instance" "web" {
-  name           = "blue"
-  target_uuid    = buildkite_target.checkout.uuid
-  component_uuid = buildkite_component.web.uuid
-}
-`,
-				Check: func(s *terraform.State) error {
-					if got := s.RootModule().Resources["buildkite_component_instance.web"].Primary.Attributes["uuid"]; got != instance {
-						return fmt.Errorf("instance UUID = %s, want %s", got, instance)
-					}
-					deployable = s.RootModule().Resources["buildkite_deployable.image"].Primary.Attributes["uuid"]
-					// A Resource with the Instance's UUID already exists.
-					api.mu.Lock()
-					defer api.mu.Unlock()
-					api.records["releases/resources/"+instance] = map[string]any{
-						"id": instance, "graphql_id": "opaque-graphql-" + instance, "name": "checkout-blue",
-						"deployable":  map[string]any{"id": deployable, "graphql_id": "opaque", "name": "checkout-image"},
-						"labels":      map[string]any{"env": "staging", "region": "eu"},
-						"archived_at": nil, "created_at": "2026-11-18T00:00:00Z",
-					}
-					return nil
-				},
-			},
-			{
-				ProtoV6ProviderFactories: protoV6ProviderFactories(),
-				Config:                   migrated,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction("buildkite_deployable.image", plancheck.ResourceActionNoop),
-						plancheck.ExpectResourceAction("buildkite_release_resource.migrated", plancheck.ResourceActionNoop),
-					},
-					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
-				},
-				Check: func(s *terraform.State) error {
-					if len(s.RootModule().Resources) != 2 {
-						return fmt.Errorf("state still holds removed resources: %v", s.RootModule().Resources)
-					}
-					if got := s.RootModule().Resources["buildkite_release_resource.migrated"].Primary.Attributes["uuid"]; got != instance {
-						return fmt.Errorf("imported UUID = %s, want %s", got, instance)
-					}
-					api.mu.Lock()
-					defer api.mu.Unlock()
-					if len(api.records) != 5 {
-						return fmt.Errorf("migration created or deleted registrations: %d records", len(api.records))
-					}
-					for key, record := range api.records {
-						if record["archived_at"] != nil {
-							return fmt.Errorf("migration archived %s", key)
-						}
-					}
-					return nil
-				},
 			},
 		},
 	})

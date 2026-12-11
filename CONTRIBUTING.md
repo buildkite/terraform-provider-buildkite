@@ -435,7 +435,7 @@ and explicitly restores matching registrations with their original UUIDs.
 Cleanup archives registrations rather than deleting their history; their names remain reserved.
 It does not publish versions or send observations. Without the opt-in, the live test skips.
 Fake-server tests cover conflicts, a mismatched restore binding, Deployable-binding replacement,
-moving a provider 1.50.0 configuration onto imported Resources, and ordinary read/archive errors.
+and ordinary read/archive errors.
 
 #### Workload identities acceptance test
 
