@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+* `buildkite_cluster` now honors `hosted_git_mirror_enabled = false` or `true` when creating or replacing a cluster. Explicit values require the `write_clusters` scope. Omitting the setting uses Buildkite's default for new clusters and preserves existing preferences.
+
 ## [1.51.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.50.0...v1.51.0)
 
 ### Features

@@ -59,6 +59,7 @@ func TestAccBuildkiteClusterResource(t *testing.T) {
 			resource.TestCheckResourceAttr("buildkite_cluster.foo", "name", fmt.Sprintf("%s_test_cluster", randName)),
 			resource.TestCheckResourceAttrSet("buildkite_cluster.foo", "id"),
 			resource.TestCheckResourceAttrSet("buildkite_cluster.foo", "uuid"),
+			resource.TestCheckResourceAttr("buildkite_cluster.foo", "hosted_git_mirror_enabled", "true"),
 		)
 
 		resource.ParallelTest(t, resource.TestCase{
@@ -68,7 +69,10 @@ func TestAccBuildkiteClusterResource(t *testing.T) {
 			Steps: []resource.TestStep{
 				{
 					Config: basic(randName),
-					Check:  check,
+					ConfigPlanChecks: resource.ConfigPlanChecks{
+						PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+					},
+					Check: check,
 				},
 			},
 		})
@@ -217,11 +221,12 @@ func TestAccBuildkiteClusterAgentTracingService(t *testing.T) {
 		},
 		Steps: []resource.TestStep{
 			{
-				Config: config(selected),
+				Config: config(selected + "\nhosted_git_mirror_enabled = true"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(name, "hosted_git_mirror_enabled", "true"),
 					resource.TestCheckResourceAttrPair(name, "agent_tracing_service_uuid", "buildkite_notification_service.otel", "id"),
 					testAccCheckClusterAgentTracingService(name, "buildkite_notification_service.otel"),
 				),
@@ -310,7 +315,7 @@ func TestAccBuildkiteClusterHostedCacheSettings(t *testing.T) {
 		CheckDestroy:             testAccCheckClusterDestroy,
 		Steps: []resource.TestStep{
 			{
-				// a new cluster has both disabled, so false is accepted when creating it
+				// Opt out before there is a hosted queue to apply the preference to.
 				Config: config("", "hosted_git_mirror_enabled = false\nhosted_container_cache_enabled = false"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
@@ -321,11 +326,20 @@ func TestAccBuildkiteClusterHostedCacheSettings(t *testing.T) {
 				),
 			},
 			{
+				ResourceName:      name,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
 				Config:      config("", settings),
 				ExpectError: regexp.MustCompile(`(?s)status: 422.*at least one hosted queue`),
 			},
 			{
-				Config: config(hostedQueue, ""),
+				Config: config(hostedQueue, "hosted_git_mirror_enabled = false"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.TestCheckResourceAttr(name, "hosted_git_mirror_enabled", "false"),
 			},
 			{
 				// the first hosted queue enabled the container cache, which this turns back off

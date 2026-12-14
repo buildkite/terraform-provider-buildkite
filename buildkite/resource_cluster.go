@@ -2,6 +2,8 @@ package buildkite
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -35,12 +37,9 @@ type clusterResourceModel struct {
 	HostedContainerCacheEnabled types.Bool   `tfsdk:"hosted_container_cache_enabled"`
 }
 
-// hostedSettingsRequirement explains why the hosted cache settings cannot be enabled on a new cluster: the
-// API refuses to change them until the cluster has a hosted queue, and a queue needs the cluster first.
-const hostedSettingsRequirement = "hosted_git_mirror_enabled and hosted_container_cache_enabled can only be enabled " +
-	"once the Cluster has at least one hosted queue (a buildkite_cluster_queue with hosted_agents). " +
-	"Create the Cluster and its hosted queue first, then enable them in a later apply. " +
-	"If an apply is failing on this, remove the attributes, apply, then add them back."
+const hostedSettingsRequirement = "After creation, changing hosted_git_mirror_enabled or hosted_container_cache_enabled " +
+	"requires at least one hosted queue (a buildkite_cluster_queue with hosted_agents). " +
+	"Create the hosted queue first, then change the settings in a later apply."
 
 // hostedSettingsAccess ends both hosted cache settings' descriptions
 const hostedSettingsAccess = "Reading and changing it is done through the REST API, so the API token needs the `read_clusters`\n" +
@@ -144,12 +143,11 @@ func (c *clusterResource) Schema(ctx context.Context, req resource.SchemaRequest
 				Optional: true,
 				Computed: true,
 				MarkdownDescription: heredoc.Doc(`
-					Whether hosted agents in this Cluster keep a git mirror of the repositories they check out, to
-					speed up checkouts. This only applies to a Cluster with at least one hosted queue: a new Cluster has
-					it disabled, so it can only be set to false when the Cluster is created, and the API refuses to
-					change it until the Cluster has a hosted queue, so enable it in a later apply. Changing it is synced
-					to the hosted agents platform, and the change fails if that sync does. Leaving this unset adopts the
-					Cluster's current setting.
+					Whether hosted agents keep a Git mirror to speed up checkouts. Set this to true or false when
+					creating or replacing a Cluster to choose the setting for its first hosted queue. This requires
+					the REST API's `+"`write_clusters`"+` scope. Leaving it unset uses Buildkite's default (currently true)
+					for new Clusters and preserves the current setting for existing Clusters. After creation, changing
+					it requires a hosted queue and fails if the hosted agents platform cannot sync the change.
 				`) + hostedSettingsAccess,
 				PlanModifiers: []planmodifier.Bool{
 					boolplanmodifier.UseStateForUnknown(),
@@ -174,24 +172,19 @@ func (c *clusterResource) Schema(ctx context.Context, req resource.SchemaRequest
 	}
 }
 
-// ModifyPlan refuses to enable the hosted cache settings on a new Cluster, since the API would refuse that
-// anyway once the Cluster had been created, and Terraform would then taint it. A new Cluster has both
-// disabled, so false needs no write and is accepted. A value not known until apply could be true.
+// A new Cluster has container caching disabled and cannot enable it until it has a hosted queue.
 func (c *clusterResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if !req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
 	}
 
-	for _, attribute := range []string{"hosted_git_mirror_enabled", "hosted_container_cache_enabled"} {
-		var value types.Bool
-		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root(attribute), &value)...)
-		if value.IsUnknown() || value.ValueBool() {
-			resp.Diagnostics.AddAttributeError(
-				path.Root(attribute),
-				"Cannot enable "+attribute+" when creating or replacing a Cluster",
-				hostedSettingsRequirement,
-			)
-		}
+	attribute := path.Root("hosted_container_cache_enabled")
+	var value types.Bool
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, attribute, &value)...)
+	if value.IsUnknown() || value.ValueBool() {
+		resp.Diagnostics.AddAttributeError(attribute,
+			"Cannot enable hosted_container_cache_enabled when creating or replacing a Cluster",
+			hostedSettingsRequirement)
 	}
 }
 
@@ -211,6 +204,19 @@ func (c *clusterResource) Create(ctx context.Context, req resource.CreateRequest
 	resp.Diagnostics.Append(diags...)
 
 	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// Only REST accepts the mirror preference before the first hosted queue exists.
+	// Keep GraphQL creation for callers that don't configure it and may lack write_clusters.
+	if !state.HostedGitMirrorEnabled.IsUnknown() && !state.HostedGitMirrorEnabled.IsNull() {
+		requestCtx, cancel := mutationContext(ctx, timeout)
+		defer cancel()
+		if err := c.createClusterREST(requestCtx, state); err != nil {
+			resp.Diagnostics.AddError("Unable to create Cluster", err.Error())
+			return
+		}
+		resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 		return
 	}
 
@@ -244,8 +250,7 @@ func (c *clusterResource) Create(ctx context.Context, req resource.CreateRequest
 	state.UUID = types.StringValue(r.ClusterCreate.Cluster.Uuid)
 	state.AgentTracingServiceUUID = agentTracingServiceUUIDFromAPI(r.ClusterCreate.Cluster.AgentTracingServiceUuid, state.AgentTracingServiceUUID)
 
-	// ModifyPlan keeps the hosted cache settings out of a create, so they are only read here. The cluster
-	// exists already, so a failed read is a warning that leaves them for the next refresh, not a taint.
+	// GraphQL doesn't report the defaults. A failed REST read should not taint the new Cluster.
 	settings, err := c.getClusterHostedSettings(ctx, state.UUID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddWarning(
@@ -257,6 +262,51 @@ func (c *clusterResource) Create(ctx context.Context, req resource.CreateRequest
 	setClusterHostedSettings(state, settings)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+func (c *clusterResource) createClusterREST(ctx context.Context, state *clusterResourceModel) error {
+	payload := struct {
+		Name                    string  `json:"name"`
+		Description             *string `json:"description,omitempty"`
+		Emoji                   *string `json:"emoji,omitempty"`
+		Color                   *string `json:"color,omitempty"`
+		AgentTracingServiceUUID *string `json:"agent_tracing_service_uuid,omitempty"`
+		HostedGitMirrorEnabled  bool    `json:"hosted_git_mirror_enabled"`
+	}{
+		Name:                    state.Name.ValueString(),
+		Description:             state.Description.ValueStringPointer(),
+		Emoji:                   state.Emoji.ValueStringPointer(),
+		Color:                   state.Color.ValueStringPointer(),
+		AgentTracingServiceUUID: agentTracingServiceUUIDToWrite(state.AgentTracingServiceUUID, types.StringNull()),
+		HostedGitMirrorEnabled:  state.HostedGitMirrorEnabled.ValueBool(),
+	}
+	var cluster struct {
+		UUID                    string  `json:"id"`
+		GraphQLID               string  `json:"graphql_id"`
+		AgentTracingServiceUUID *string `json:"agent_tracing_service_uuid"`
+		clusterHostedSettings
+	}
+	path := fmt.Sprintf("/v2/organizations/%s/clusters", c.client.organization)
+	if err := c.client.makeRequest(ctx, http.MethodPost, path, payload, &cluster); err != nil {
+		var apiErr *apiError
+		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusForbidden || apiErr.StatusCode == http.StatusUnprocessableEntity) {
+			var detail struct {
+				Message string `json:"message"`
+			}
+			if json.Unmarshal([]byte(apiErr.Body), &detail) == nil && detail.Message != "" {
+				err = fmt.Errorf("%w: %s", err, detail.Message)
+			}
+			if apiErr.StatusCode == http.StatusForbidden {
+				err = fmt.Errorf("%w\n\nCreating a Cluster with hosted_git_mirror_enabled requires the write_clusters scope and permission to create Clusters", err)
+			}
+		}
+		return err
+	}
+	state.ID = types.StringValue(cluster.GraphQLID)
+	state.UUID = types.StringValue(cluster.UUID)
+	state.AgentTracingServiceUUID = agentTracingServiceUUIDFromAPI(cluster.AgentTracingServiceUUID, state.AgentTracingServiceUUID)
+	setClusterHostedSettings(state, &cluster.clusterHostedSettings)
+	return nil
 }
 
 func (c *clusterResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
