@@ -46,6 +46,8 @@ type fakeClusterAPI struct {
 	// unmanaged answers REST reads the way the API does for a token that cannot manage the cluster:
 	// without the hosted cache settings
 	unmanaged bool
+	// createStatus, when set, refuses the REST cluster POST.
+	createStatus int
 	// readStatus, when set, fails REST reads with that status: 403 is a token without the read_clusters
 	// scope, 404 a cluster outside the provider's organization, and 429 the REST rate limit
 	readStatus int
@@ -94,6 +96,14 @@ func (a *fakeClusterAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.writes = append(a.writes, fakeClusterWrite{operation: "POST", tracingService: string(create.Tracing)})
+		switch a.createStatus {
+		case http.StatusForbidden:
+			http.Error(w, `{"message":"Token lacks write_clusters scope"}`, a.createStatus)
+			return
+		case http.StatusUnprocessableEntity:
+			http.Error(w, `{"message":"Name has already been taken"}`, a.createStatus)
+			return
+		}
 		if create.Tracing != nil {
 			if a.tracingDisabled {
 				http.Error(w, `{"message":"Agent tracing configuration is not enabled"}`, http.StatusForbidden)
@@ -883,6 +893,33 @@ func TestUnitBuildkiteClusterRESTCreateRefused(t *testing.T) {
 			ExpectError: regexp.MustCompile(`(?s)status: 403.*Agent\s+tracing configuration is not enabled.*write_clusters`),
 		}},
 	})
+}
+
+func TestUnitBuildkiteClusterRESTCreateDoesNotFallBackToGraphQL(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		message string
+	}{
+		{http.StatusForbidden, `Token\s+lacks\s+write_clusters\s+scope`},
+		{http.StatusUnprocessableEntity, `Name\s+has\s+already\s+been\s+taken`},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			server, api := newFakeClusterAPI(t)
+			api.createStatus = tc.status
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: protoV6ProviderFactories(),
+				Steps: []resource.TestStep{{
+					Config:      fakeClusterConfig(server, `hosted_git_mirror_enabled = false`),
+					ExpectError: regexp.MustCompile(fmt.Sprintf(`(?s)status: %d.*%s`, tc.status, tc.message)),
+				}},
+			})
+			api.mu.Lock()
+			defer api.mu.Unlock()
+			if len(api.writes) != 1 || api.writes[0].operation != "POST" {
+				t.Fatalf("cluster writes = %v, want only the refused REST POST", api.writes)
+			}
+		})
+	}
 }
 
 func TestUnitBuildkiteClusterGitMirrorReplacement(t *testing.T) {
