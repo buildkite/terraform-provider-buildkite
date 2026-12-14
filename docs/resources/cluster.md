@@ -93,12 +93,11 @@ Reading and changing it is done through the REST API, so the API token needs the
 and `write_clusters` scopes and permission to manage the Cluster. Without `read_clusters` or permission to
 manage the Cluster, the last known value is kept, and a change made outside Terraform is not detected. The
 same happens, with a warning, when a read fails for another reason, such as the REST API rate limit.
-- `hosted_git_mirror_enabled` (Boolean) Whether hosted agents in this Cluster keep a git mirror of the repositories they check out, to
-speed up checkouts. This only applies to a Cluster with at least one hosted queue: a new Cluster has
-it disabled, so it can only be set to false when the Cluster is created, and the API refuses to
-change it until the Cluster has a hosted queue, so enable it in a later apply. Changing it is synced
-to the hosted agents platform, and the change fails if that sync does. Leaving this unset adopts the
-Cluster's current setting.
+- `hosted_git_mirror_enabled` (Boolean) Whether hosted agents keep a Git mirror to speed up checkouts. Set this to true or false when
+creating or replacing a Cluster to choose the setting for its first hosted queue. This requires
+the REST API's `write_clusters` scope. Leaving it unset uses Buildkite's default (currently true)
+for new Clusters and preserves the current setting for existing Clusters. After creation, changing
+it requires a hosted queue and fails if the hosted agents platform cannot sync the change.
 Reading and changing it is done through the REST API, so the API token needs the `read_clusters`
 and `write_clusters` scopes and permission to manage the Cluster. Without `read_clusters` or permission to
 manage the Cluster, the last known value is kept, and a change made outside Terraform is not detected. The
