@@ -528,8 +528,9 @@ func (r *notificationServiceResource) ModifyPlan(ctx context.Context, req resour
 
 	// The framework plans a computed attribute that the configuration omits as
 	// unknown. With token_wo_version the token never enters state, so null is the
-	// accurate plan, and Terraform fails an apply that returns a token.
-	if config.Webhook != nil && !config.Webhook.TokenWOVersion.IsNull() {
+	// accurate plan, and Terraform fails an apply that returns a token. An unknown
+	// version can resolve to null, in which case the API's token enters state.
+	if config.Webhook != nil && config.Webhook.Token.IsNull() && !config.Webhook.TokenWOVersion.IsNull() && !config.Webhook.TokenWOVersion.IsUnknown() {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("webhook").AtName("token"), types.StringNull())...)
 	}
 

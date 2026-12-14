@@ -507,6 +507,47 @@ token_wo_version = 0`, "Invalid Attribute Value"},
 	}
 }
 
+// The write-only arguments depend on a value that Terraform learns at apply and
+// that resolves them to null, so the token ends up in state.
+func TestNotificationServiceWriteOnlyTokenUnknownVersion(t *testing.T) {
+	const address = "buildkite_notification_service.test"
+	for name, test := range map[string]struct {
+		token string
+		check resource.TestCheckFunc
+	}{
+		"token omitted": {"", resource.TestCheckResourceAttrSet(address, "webhook.token")},
+		"token on the same condition": {
+			`token = terraform_data.flag.output ? null : "plain-token"`,
+			resource.TestCheckResourceAttr(address, "webhook.token", "plain-token"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newNotificationServiceTestAPI(t)
+			settings := test.token + `
+token_wo = terraform_data.flag.output ? var.webhook_token : null
+token_wo_version = terraform_data.flag.output ? 1 : null`
+			cfg := `
+				resource "terraform_data" "flag" {
+					input = false
+				}
+			` + strings.Replace(notificationServiceWriteOnlyTokenConfig(api.server.URL, "test", 1),
+				"token_wo = var.webhook_token\ntoken_wo_version = 1", settings, 1)
+			resource.UnitTest(t, resource.TestCase{
+				TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(version.Must(version.NewVersion("1.11.1")))},
+				ProtoV6ProviderFactories: protoV6ProviderFactories(),
+				Steps: []resource.TestStep{{
+					Config:          cfg,
+					ConfigVariables: config.Variables{"webhook_token": config.StringVariable("secret-token-unused")},
+					Check: resource.ComposeAggregateTestCheckFunc(
+						test.check,
+						resource.TestCheckNoResourceAttr(address, "webhook.token_wo_version"),
+					),
+				}},
+			})
+		})
+	}
+}
+
 func notificationServiceWriteOnlyTokenConfig(restURL, description string, version int) string {
 	return fmt.Sprintf(`
 		variable "webhook_token" {
