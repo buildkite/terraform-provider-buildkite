@@ -122,7 +122,7 @@ func (s *signedPipelineStepsDataSource) Schema(
 				Required:    true,
 			},
 			"aws_kms_key": schema.StringAttribute{
-				Description: "The ID, ARN, or alias of an AWS KMS ECC_NIST_P256 (ES256) or ECC_NIST_P384 (ES384) key with SIGN_VERIFY usage. Terraform uses the AWS SDK's own default credential and region resolution (not any provider \"aws\" block), and needs kms:GetPublicKey and kms:Sign permissions. Set AWS_REGION if your environment doesn't already provide one; a full key ARN's region is not used to route the call.",
+				Description: "The ID, ARN, or alias of an AWS KMS ECC_NIST_P256 (ES256) or ECC_NIST_P384 (ES384) key with SIGN_VERIFY usage. Terraform uses the AWS SDK's own default credential and region resolution (not any provider \"aws\" block), and needs kms:GetPublicKey and kms:Sign permissions. Set AWS_REGION if your environment doesn't already provide one; a full key ARN's region is not used to route the call. ECC_NIST_P384 keys require buildkite-agent 4.15.0 or later; Terraform signs with an ECC_NIST_P384 key regardless of agent version, but an older agent rejects the key at startup.",
 				MarkdownDescription: heredoc.Docf(
 					`
 						The ID, ARN, or alias of an AWS KMS key with %s usage. The provider
@@ -132,6 +132,12 @@ func (s *signedPipelineStepsDataSource) Schema(
 						this has no effect on verification by %s's own KMS verifier, but
 						matters if you export this key's public half into a JWKS for
 						verification elsewhere, since JWKS-based verifiers match keys by %s.
+
+						~> **Agent Version Notice** %s keys require %s or later. Terraform
+						signs with an %s key regardless of the verifying agent's version, but
+						an older agent rejects the key at startup rather than failing
+						verification, so upgrade agents before switching a verified pipeline
+						to this key type.
 
 						~> **Region Notice** This attribute resolves credentials and region
 						using the AWS SDK's own chain (environment variables, shared
@@ -162,6 +168,9 @@ func (s *signedPipelineStepsDataSource) Schema(
 					"`kid`",
 					"`buildkite-agent`",
 					"`kid`",
+					"`ECC_NIST_P384`",
+					"`buildkite-agent 4.15.0`",
+					"`ECC_NIST_P384`",
 					"`aws`",
 					"`provider \"aws\" {}`",
 					"`NotFoundException`",

@@ -146,6 +146,12 @@ this has no effect on verification by `buildkite-agent`'s own KMS verifier, but
 matters if you export this key's public half into a JWKS for
 verification elsewhere, since JWKS-based verifiers match keys by `kid`.
 
+~> **Agent Version Notice** `ECC_NIST_P384` keys require `buildkite-agent 4.15.0` or later. Terraform
+signs with an `ECC_NIST_P384` key regardless of the verifying agent's version, but
+an older agent rejects the key at startup rather than failing
+verification, so upgrade agents before switching a verified pipeline
+to this key type.
+
 ~> **Region Notice** This attribute resolves credentials and region
 using the AWS SDK's own chain (environment variables, shared
 config/credentials files, SSO, IMDS, and so on), exactly as the `aws` CLI
