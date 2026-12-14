@@ -122,11 +122,11 @@ func (s *signedPipelineStepsDataSource) Schema(
 				Required:    true,
 			},
 			"aws_kms_key": schema.StringAttribute{
-				Description: "The ID, ARN, or alias of an AWS KMS ECC_NIST_P256 key with SIGN_VERIFY usage. Terraform uses the AWS SDK's own default credential and region resolution (not any provider \"aws\" block), and needs kms:GetPublicKey and kms:Sign permissions. Set AWS_REGION if your environment doesn't already provide one; a full key ARN's region is not used to route the call.",
+				Description: "The ID, ARN, or alias of an AWS KMS ECC_NIST_P256 (ES256) or ECC_NIST_P384 (ES384) key with SIGN_VERIFY usage. Terraform uses the AWS SDK's own default credential and region resolution (not any provider \"aws\" block), and needs kms:GetPublicKey and kms:Sign permissions. Set AWS_REGION if your environment doesn't already provide one; a full key ARN's region is not used to route the call.",
 				MarkdownDescription: heredoc.Docf(
 					`
-						The ID, ARN, or alias of an AWS KMS key to use for signing. The key must
-						have a key spec of %s and a usage type of %s. Terraform uses the AWS
+						The ID, ARN, or alias of an AWS KMS key with %s usage. The provider
+						signs with %s for %s keys and %s for %s keys. Terraform uses the AWS
 						SDK's default credentials and region, and needs the %s and %s
 						permissions. The signed step's JWS %s is set to the key's resolved ARN;
 						this has no effect on verification by %s's own KMS verifier, but
@@ -144,16 +144,19 @@ func (s *signedPipelineStepsDataSource) Schema(
 						error, or a %s even though the ARN is valid. Set %s (or an AWS
 						profile) explicitly if you need a specific region.
 
-						~> **Drift Notice** AWS KMS only supports ECDSA signing for this key
-						type, and ECDSA signatures are nondeterministic: every %s or %s that
+						~> **Drift Notice** Both key types use ECDSA. ECDSA signatures are
+						nondeterministic: every %s or %s that
 						reads this data source produces a different, equally valid signature,
 						so %s always shows as changed, and pays for a fresh %s call per command
 						step on every read. There is no deterministic option when signing with
 						AWS KMS. Using %s on a resource's %s also ignores intentional
 						step changes and does not stop KMS calls.
 					`,
-					"`ECC_NIST_P256`",
 					"`SIGN_VERIFY`",
+					"`ES256`",
+					"`ECC_NIST_P256`",
+					"`ES384`",
+					"`ECC_NIST_P384`",
 					"`kms:GetPublicKey`",
 					"`kms:Sign`",
 					"`kid`",
@@ -520,8 +523,18 @@ func newAWSKMSSigningKey(ctx context.Context, keyRef string) (*kmsSigningKey, er
 	if err != nil {
 		return nil, fmt.Errorf("getting public key for %q: %w", keyRef, err)
 	}
-	if key.KeySpec != awsKMSTypes.KeySpecEccNistP256 || key.KeyUsage != awsKMSTypes.KeyUsageTypeSignVerify {
-		return nil, fmt.Errorf("key %q must be ECC_NIST_P256 with SIGN_VERIFY usage, got %s with %s usage", keyRef, key.KeySpec, key.KeyUsage)
+	if key.KeyUsage != awsKMSTypes.KeyUsageTypeSignVerify {
+		return nil, fmt.Errorf("key %q must have SIGN_VERIFY usage, got %s", keyRef, key.KeyUsage)
+	}
+	var jwsAlg jwa.SignatureAlgorithm
+	var kmsAlg awsKMSTypes.SigningAlgorithmSpec
+	switch key.KeySpec {
+	case awsKMSTypes.KeySpecEccNistP256:
+		jwsAlg, kmsAlg = jwa.ES256(), awsKMSTypes.SigningAlgorithmSpecEcdsaSha256
+	case awsKMSTypes.KeySpecEccNistP384:
+		jwsAlg, kmsAlg = jwa.ES384(), awsKMSTypes.SigningAlgorithmSpecEcdsaSha384
+	default:
+		return nil, fmt.Errorf("key %q must be ECC_NIST_P256 or ECC_NIST_P384, got %s", keyRef, key.KeySpec)
 	}
 	publicKey, err := x509.ParsePKIXPublicKey(key.PublicKey)
 	if err != nil {
@@ -535,13 +548,13 @@ func newAWSKMSSigningKey(ctx context.Context, keyRef string) (*kmsSigningKey, er
 	return &kmsSigningKey{
 		publicKey: publicKey,
 		keyID:     keyARN,
-		algorithm: jwa.ES256(),
+		algorithm: jwsAlg,
 		sign: func(digest []byte, _ crypto.SignerOpts) ([]byte, error) {
 			result, err := client.Sign(ctx, &awsKMS.SignInput{
 				KeyId:            aws.String(keyRef),
 				Message:          digest,
 				MessageType:      awsKMSTypes.MessageTypeDigest,
-				SigningAlgorithm: awsKMSTypes.SigningAlgorithmSpecEcdsaSha256,
+				SigningAlgorithm: kmsAlg,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("signing with AWS KMS: %w", err)

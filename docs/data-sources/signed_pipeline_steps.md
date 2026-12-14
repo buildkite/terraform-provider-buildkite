@@ -138,8 +138,8 @@ resource "buildkite_pipeline" "signed-pipeline-gcp-kms" {
 
 ### Optional
 
-- `aws_kms_key` (String) The ID, ARN, or alias of an AWS KMS key to use for signing. The key must
-have a key spec of `ECC_NIST_P256` and a usage type of `SIGN_VERIFY`. Terraform uses the AWS
+- `aws_kms_key` (String) The ID, ARN, or alias of an AWS KMS key with `SIGN_VERIFY` usage. The provider
+signs with `ES256` for `ECC_NIST_P256` keys and `ES384` for `ECC_NIST_P384` keys. Terraform uses the AWS
 SDK's default credentials and region, and needs the `kms:GetPublicKey` and `kms:Sign`
 permissions. The signed step's JWS `kid` is set to the key's resolved ARN;
 this has no effect on verification by `buildkite-agent`'s own KMS verifier, but
@@ -157,8 +157,8 @@ doesn't match the key's actual region, you'll get a missing-region
 error, or a `NotFoundException` even though the ARN is valid. Set `AWS_REGION` (or an AWS
 profile) explicitly if you need a specific region.
 
-~> **Drift Notice** AWS KMS only supports ECDSA signing for this key
-type, and ECDSA signatures are nondeterministic: every `terraform plan` or `terraform apply` that
+~> **Drift Notice** Both key types use ECDSA. ECDSA signatures are
+nondeterministic: every `terraform plan` or `terraform apply` that
 reads this data source produces a different, equally valid signature,
 so `steps` always shows as changed, and pays for a fresh `kms:Sign` call per command
 step on every read. There is no deterministic option when signing with
