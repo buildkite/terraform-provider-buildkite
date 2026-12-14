@@ -297,7 +297,7 @@ func (c *clusterResource) createClusterREST(ctx context.Context, state *clusterR
 				err = fmt.Errorf("%w: %s", err, detail.Message)
 			}
 			if apiErr.StatusCode == http.StatusForbidden {
-				err = fmt.Errorf("%w\n\nCreating a Cluster with hosted_git_mirror_enabled requires the write_clusters scope and permission to create Clusters.", err)
+				err = fmt.Errorf("%w\n\nCreating a Cluster with hosted_git_mirror_enabled requires the write_clusters scope and permission to create Clusters", err)
 			}
 		}
 		return err
