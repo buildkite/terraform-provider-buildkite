@@ -70,9 +70,13 @@ steps:
       automatic:
         - exit_status: -1
           limit: 2
+        - exit_status: 2
+          limit: 1
 
   - label: acceptance tests
     key: testacc
+    concurrency: 1
+    concurrency_group: terraform-provider-acceptance-tests
     command: .buildkite/steps/annotate.sh testacc-isolated
     artifact_paths:
       - "test-events-*.jsonl"
@@ -102,9 +106,13 @@ steps:
       automatic:
         - exit_status: -1
           limit: 2
+        - exit_status: 2
+          limit: 1
 
   - label: acceptance tests - non-admin
     key: testacc-nonadmin
+    concurrency: 1
+    concurrency_group: terraform-provider-acceptance-tests
     command: .buildkite/steps/annotate.sh testacc-nonadmin-isolated
     artifact_paths:
       - "test-events-*.jsonl"
@@ -131,6 +139,8 @@ steps:
       automatic:
         - exit_status: -1
           limit: 2
+        - exit_status: 2
+          limit: 1
 
   - label: "Security Scan"
     key: security_scan

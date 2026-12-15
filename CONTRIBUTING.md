@@ -92,28 +92,31 @@ alongside it. Sweep failures are reported as soft failures and do not fail the
 build. Sweepers can overlap across builds; they retain the 24-hour cutoff and
 tolerate resources another sweep has already removed.
 
-Three acceptance jobs run independently in the same test organization:
+Three acceptance jobs use the same test organization and share the
+`terraform-provider-acceptance-tests` concurrency group with a limit of one. Only
+one acceptance job runs at a time across builds, including jobs within the same
+build. This limits competing API traffic to reduce rate-limit failures, but makes
+builds take longer:
 
 - `make testacc-shared` runs organization-setting tests, the two PUBLIC-pipeline
   scenarios that depend on those settings, and permission tests that use the
-  persistent Rule fixture's trigger slot. Only this job uses the
-  `terraform-provider-acceptance-tests` concurrency group, with a limit of one
-  across builds. Its admin and member-token selections run sequentially, with
-  separate reports; the member selection still runs if the admin selection fails.
+  persistent Rule fixture's trigger slot. Its admin and member-token selections
+  run sequentially, with separate reports; the member selection still runs if the
+  admin selection fails.
 - `make testacc-isolated` runs the remaining tests with the admin token.
 - `make testacc-nonadmin-isolated` runs the remaining member-token tests.
 
-The isolated jobs have no cross-build concurrency limit and retain Go parallelism
-of 12. Their resources use unique names, and they must not depend on settings or
-persistent fixture slots modified by the shared tests. Keep new writers and their
+The isolated jobs retain Go parallelism of 12 within each job. Their resources use
+unique names, and they must not depend on settings or persistent fixture slots
+modified by the shared tests. Keep new writers and their
 dependent readers in the `TESTACC_SHARED` selection in the Makefile. Shared tests
 run with Go parallelism of one, including tests using `resource.ParallelTest`.
 
 For local use, `make testacc` and `make testacc-nonadmin` still run their full
 selections. `make testacc-shared` requires the admin token in `BUILDKITE_API_TOKEN`
 and the member token in `BUILDKITE_NONADMIN_API_TOKEN`. Do not overlap a local full
-suite or shared selection with CI's shared job against the same organization;
-local commands do not acquire the Buildkite concurrency lock.
+suite or shared selection with any CI acceptance job against the same
+organization; local commands do not acquire the Buildkite concurrency lock.
 
 To invoke the [HashiCorp sweeper](https://developer.hashicorp.com/terraform/plugin/testing/acceptance-tests/sweepers)
 manually, export `BUILDKITE_API_TOKEN` for a test organization, then run:
@@ -391,10 +394,9 @@ The dedicated target checks the token owner's organization role and fails if its
 test selector matches nothing. CI loads the non-admin token from
 `/pipelines/buildkite/terraform-provider-buildkite-main/buildkite_api_token_nonadmin`
 into `BUILDKITE_API_TOKEN` in the isolated non-admin step. The shared step also
-loads it as `BUILDKITE_NONADMIN_API_TOKEN` for its member-token selection. Only the
-shared step uses the cross-build concurrency group; the isolated admin and
-non-admin steps run independently. All three steps produce per-job JUnit and JSON
-reports and use separate annotation contexts.
+loads it as `BUILDKITE_NONADMIN_API_TOKEN` for its member-token selection. All
+three steps share the cross-build concurrency group with a limit of one, produce
+per-job JUnit and JSON reports, and use separate annotation contexts.
 
 #### Cache Registry acceptance tests
 
