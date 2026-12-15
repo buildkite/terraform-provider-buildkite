@@ -70,6 +70,8 @@ steps:
       automatic:
         - exit_status: -1
           limit: 2
+        - exit_status: 2
+          limit: 1
 
   - label: acceptance tests
     key: testacc
@@ -133,6 +135,8 @@ steps:
       automatic:
         - exit_status: -1
           limit: 2
+        - exit_status: 2
+          limit: 1
 
   - label: "Security Scan"
     key: security_scan
