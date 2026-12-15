@@ -641,90 +641,108 @@ data "buildkite_signed_pipeline_steps" "kms" {
 		})
 	}
 
-	t.Run("AWS KMS resolves aliases and signs with ES256", func(t *testing.T) {
-		const alias = "alias/pipeline-signing"
-		const arn = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		publicDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/x-amz-json-1.1")
-			var req struct {
-				KeyId            string
-				Message          []byte
-				MessageType      string
-				SigningAlgorithm string
+	for _, tc := range []struct {
+		keySpec    string
+		curve      elliptic.Curve
+		jwsAlg     jwa.SignatureAlgorithm
+		kmsAlg     string
+		digestSize int
+	}{
+		{"ECC_NIST_P256", elliptic.P256(), jwa.ES256(), "ECDSA_SHA_256", 32},
+		{"ECC_NIST_P384", elliptic.P384(), jwa.ES384(), "ECDSA_SHA_384", 48},
+	} {
+		t.Run("AWS KMS resolves aliases and signs with "+tc.jwsAlg.String(), func(t *testing.T) {
+			const alias = "alias/pipeline-signing"
+			const arn = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+			key, err := ecdsa.GenerateKey(tc.curve, rand.Reader)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
+			publicDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+			if err != nil {
+				t.Fatal(err)
 			}
-			switch r.Header.Get("X-Amz-Target") {
-			case "TrentService.GetPublicKey":
-				if req.KeyId != alias {
-					http.Error(w, "expected the configured alias", http.StatusBadRequest)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+				var req struct {
+					KeyId            string
+					Message          []byte
+					MessageType      string
+					SigningAlgorithm string
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
 					return
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"KeyId": arn, "KeySpec": "ECC_NIST_P256", "KeyUsage": "SIGN_VERIFY", "PublicKey": publicDER})
-			case "TrentService.Sign":
-				if req.KeyId != alias || req.MessageType != "DIGEST" || req.SigningAlgorithm != "ECDSA_SHA_256" || len(req.Message) != 32 {
-					http.Error(w, "expected the configured alias and an ECDSA SHA-256 digest", http.StatusBadRequest)
-					return
+				switch r.Header.Get("X-Amz-Target") {
+				case "TrentService.GetPublicKey":
+					if req.KeyId != alias {
+						http.Error(w, "expected the configured alias", http.StatusBadRequest)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"KeyId": arn, "KeySpec": tc.keySpec, "KeyUsage": "SIGN_VERIFY", "PublicKey": publicDER})
+				case "TrentService.Sign":
+					if req.KeyId != alias || req.MessageType != "DIGEST" || req.SigningAlgorithm != tc.kmsAlg || len(req.Message) != tc.digestSize {
+						http.Error(w, "expected the configured alias and a digest for "+tc.kmsAlg, http.StatusBadRequest)
+						return
+					}
+					sig, err := ecdsa.SignASN1(rand.Reader, key, req.Message)
+					if err != nil {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"KeyId": arn, "Signature": sig, "SigningAlgorithm": tc.kmsAlg})
+				default:
+					http.NotFound(w, r)
 				}
-				sig, err := ecdsa.SignASN1(rand.Reader, key, req.Message)
-				if err != nil {
-					http.Error(w, err.Error(), http.StatusInternalServerError)
-					return
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"KeyId": arn, "Signature": sig, "SigningAlgorithm": "ECDSA_SHA_256"})
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		defer server.Close()
-		setAWSKMSTestEnv(t, server.URL)
+			}))
+			defer server.Close()
+			setAWSKMSTestEnv(t, server.URL)
 
-		resource.UnitTest(t, resource.TestCase{
-			ProtoV6ProviderFactories: protoV6ProviderFactories(),
-			Steps: []resource.TestStep{{
-				Config: config(fmt.Sprintf("aws_kms_key = %q", alias)),
-				Check:  checkSignature(&key.PublicKey, arn, jwa.ES256()),
-			}},
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: protoV6ProviderFactories(),
+				Steps: []resource.TestStep{{
+					Config: config(fmt.Sprintf("aws_kms_key = %q", alias)),
+					Check:  checkSignature(&key.PublicKey, arn, tc.jwsAlg),
+				}},
+			})
 		})
-	})
+	}
 
-	t.Run("AWS KMS rejects keys that are not ECC_NIST_P256 with SIGN_VERIFY usage", func(t *testing.T) {
-		const alias = "alias/rsa-key"
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/x-amz-json-1.1")
-			switch r.Header.Get("X-Amz-Target") {
-			case "TrentService.GetPublicKey":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"KeyId":     "arn:aws:kms:us-east-1:123456789012:key/rsa-key",
-					"KeySpec":   "RSA_2048",
-					"KeyUsage":  "SIGN_VERIFY",
-					"PublicKey": []byte{},
-				})
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		defer server.Close()
-		setAWSKMSTestEnv(t, server.URL)
+	for _, tc := range []struct {
+		keySpec, usage, wantError string
+	}{
+		{"RSA_2048", "SIGN_VERIFY", `must be ECC_NIST_P256 or\s+ECC_NIST_P384`},
+		{"ECC_NIST_P384", "KEY_AGREEMENT", `must have SIGN_VERIFY\s+usage`},
+	} {
+		t.Run("AWS KMS rejects "+tc.keySpec+" with "+tc.usage, func(t *testing.T) {
+			const alias = "alias/invalid-key"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+				switch r.Header.Get("X-Amz-Target") {
+				case "TrentService.GetPublicKey":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"KeyId":     "arn:aws:kms:us-east-1:123456789012:key/invalid-key",
+						"KeySpec":   tc.keySpec,
+						"KeyUsage":  tc.usage,
+						"PublicKey": []byte{},
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			setAWSKMSTestEnv(t, server.URL)
 
-		resource.UnitTest(t, resource.TestCase{
-			ProtoV6ProviderFactories: protoV6ProviderFactories(),
-			Steps: []resource.TestStep{{
-				Config:      config(fmt.Sprintf("aws_kms_key = %q", alias)),
-				ExpectError: regexp.MustCompile(`must be ECC_NIST_P256 with SIGN_VERIFY\s+usage`),
-			}},
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: protoV6ProviderFactories(),
+				Steps: []resource.TestStep{{
+					Config:      config(fmt.Sprintf("aws_kms_key = %q", alias)),
+					ExpectError: regexp.MustCompile(tc.wantError),
+				}},
+			})
 		})
-	})
+	}
 
 	t.Run("AWS KMS rejects a signature from an unexpected key", func(t *testing.T) {
 		const alias = "alias/pipeline-signing"

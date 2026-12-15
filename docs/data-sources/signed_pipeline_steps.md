@@ -138,13 +138,19 @@ resource "buildkite_pipeline" "signed-pipeline-gcp-kms" {
 
 ### Optional
 
-- `aws_kms_key` (String) The ID, ARN, or alias of an AWS KMS key to use for signing. The key must
-have a key spec of `ECC_NIST_P256` and a usage type of `SIGN_VERIFY`. Terraform uses the AWS
+- `aws_kms_key` (String) The ID, ARN, or alias of an AWS KMS key with `SIGN_VERIFY` usage. The provider
+signs with `ES256` for `ECC_NIST_P256` keys and `ES384` for `ECC_NIST_P384` keys. Terraform uses the AWS
 SDK's default credentials and region, and needs the `kms:GetPublicKey` and `kms:Sign`
 permissions. The signed step's JWS `kid` is set to the key's resolved ARN;
 this has no effect on verification by `buildkite-agent`'s own KMS verifier, but
 matters if you export this key's public half into a JWKS for
 verification elsewhere, since JWKS-based verifiers match keys by `kid`.
+
+~> **Agent Version Notice** `ECC_NIST_P384` keys require `buildkite-agent 4.15.0` or later. Terraform
+signs with an `ECC_NIST_P384` key regardless of the verifying agent's version, but
+an older agent rejects the key at startup rather than failing
+verification, so upgrade agents before switching a verified pipeline
+to this key type.
 
 ~> **Region Notice** This attribute resolves credentials and region
 using the AWS SDK's own chain (environment variables, shared
@@ -157,8 +163,8 @@ doesn't match the key's actual region, you'll get a missing-region
 error, or a `NotFoundException` even though the ARN is valid. Set `AWS_REGION` (or an AWS
 profile) explicitly if you need a specific region.
 
-~> **Drift Notice** AWS KMS only supports ECDSA signing for this key
-type, and ECDSA signatures are nondeterministic: every `terraform plan` or `terraform apply` that
+~> **Drift Notice** Both key types use ECDSA. ECDSA signatures are
+nondeterministic: every `terraform plan` or `terraform apply` that
 reads this data source produces a different, equally valid signature,
 so `steps` always shows as changed, and pays for a fresh `kms:Sign` call per command
 step on every read. There is no deterministic option when signing with
