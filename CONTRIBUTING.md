@@ -121,6 +121,11 @@ single dependency prevents the closing gate from running, even with
 `allow_dependency_failure: true`, so the gate no longer guarantees exclusion
 while the other acceptance jobs finish.
 
+Acceptance targets use a 15-minute Go timeout per package to allow for variable
+hosted-agent image build times. Override it with `TESTACC_TIMEOUT`, for example
+`make testacc TESTACC_TIMEOUT=20m`. This timeout does not include compilation or
+CI job setup.
+
 The isolated jobs retain Go parallelism of 12 within each job. Their resources use
 unique names, and they must not depend on settings or persistent fixture slots
 modified by the shared tests. Keep new writers and their dependent readers in the
