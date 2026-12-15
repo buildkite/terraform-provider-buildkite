@@ -1,17 +1,22 @@
 # Changelog
 
-## Unreleased
+## [1.52.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.51.0...v1.52.0)
+
+### Features
+
+* Add `aws_kms_key` and `gcp_kms_key` attributes to the `buildkite_signed_pipeline_steps` data source, letting it sign pipeline steps with AWS KMS or Google Cloud KMS without exposing the private key to Terraform.
+* Add `webhook.token_wo` and `webhook.token_wo_version` to `buildkite_notification_service`, allowing webhook tokens to stay out of plans and state with Terraform 1.11.1 or later.
 
 ### Fixed
 
 * `buildkite_cluster` now honors `hosted_git_mirror_enabled = false` or `true` when creating or replacing a cluster. Explicit values require the `write_clusters` scope. Omitting the setting uses Buildkite's default for new clusters and preserves existing preferences.
-* Add `webhook.token_wo` and `webhook.token_wo_version` to `buildkite_notification_service`, allowing webhook tokens to stay out of plans and state with Terraform 1.11.1 or later.
+* SUP-4714: Preserve empty pipeline emoji, cluster emoji and color, and test suite emoji when the API returns null, avoiding apply failures and recurring diffs. Reject leading or trailing whitespace on these attributes and test suite color, because the API strips it and causes the same inconsistency.
+
+### Dependencies
+
+* Update GoReleaser to v2.20.5.
 
 ## [1.51.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.50.0...v1.51.0)
-
-### Features
-
-* Add `aws_kms_key` and `gcp_kms_key` attributes to the `buildkite_signed_pipeline_steps` data source, letting it sign pipeline steps via AWS KMS (ECC_NIST_P256/ES256) or GCP KMS (6 algorithms, ES256/ES384/RS256/RS512/PS256/PS512) signing keys.
 
 ### Changed
 
