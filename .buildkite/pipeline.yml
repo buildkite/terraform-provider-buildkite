@@ -75,6 +75,8 @@ steps:
 
   - label: acceptance tests
     key: testacc
+    concurrency: 1
+    concurrency_group: terraform-provider-acceptance-tests
     command: .buildkite/steps/annotate.sh testacc-isolated
     artifact_paths:
       - "test-events-*.jsonl"
@@ -109,6 +111,8 @@ steps:
 
   - label: acceptance tests - non-admin
     key: testacc-nonadmin
+    concurrency: 1
+    concurrency_group: terraform-provider-acceptance-tests
     command: .buildkite/steps/annotate.sh testacc-nonadmin-isolated
     artifact_paths:
       - "test-events-*.jsonl"
