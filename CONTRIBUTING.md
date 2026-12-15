@@ -92,11 +92,11 @@ alongside it. Sweep failures are reported as soft failures and do not fail the
 build. Sweepers can overlap across builds; they retain the 24-hour cutoff and
 tolerate resources another sweep has already removed.
 
-Three acceptance jobs use the same test organization and share the
-`terraform-provider-acceptance-tests` concurrency group with a limit of one. Only
-one acceptance job runs at a time across builds, including jobs within the same
-build. This limits competing API traffic to reduce rate-limit failures, but makes
-builds take longer:
+Three acceptance jobs use the same test organization and run concurrently within
+one build. Opening and closing gate steps share the ordered
+`terraform-provider-acceptance-tests` concurrency group with a limit of one, so
+only one build's acceptance jobs run at a time. This limits competing API traffic
+across builds without serializing the jobs within a build:
 
 - `make testacc-shared` runs organization-setting tests, the two PUBLIC-pipeline
   scenarios that depend on those settings, and permission tests that use the
@@ -106,10 +106,25 @@ builds take longer:
 - `make testacc-isolated` runs the remaining tests with the admin token.
 - `make testacc-nonadmin-isolated` runs the remaining member-token tests.
 
+The closing gate waits for all three acceptance jobs, including automatic retries,
+and runs even if a test job fails. Failed tests still fail the build. Lint, unit
+tests, documentation checks, and the security scan run outside the gate. Cleanup
+sweepers remain outside the gate too.
+
+Do not manually retry an acceptance job after its closing gate has completed
+while another build is running acceptance tests. That retry does not reopen the
+gate and can overlap the other build. Start a new build instead, or wait until no
+other acceptance builds are active before retrying.
+
+Cancel the whole build rather than an individual acceptance job. Canceling a
+single dependency prevents the closing gate from running, even with
+`allow_dependency_failure: true`, so the gate no longer guarantees exclusion
+while the other acceptance jobs finish.
+
 The isolated jobs retain Go parallelism of 12 within each job. Their resources use
 unique names, and they must not depend on settings or persistent fixture slots
-modified by the shared tests. Keep new writers and their
-dependent readers in the `TESTACC_SHARED` selection in the Makefile. Shared tests
+modified by the shared tests. Keep new writers and their dependent readers in the
+`TESTACC_SHARED` selection in the Makefile. Shared tests
 run with Go parallelism of one, including tests using `resource.ParallelTest`.
 
 For local use, `make testacc` and `make testacc-nonadmin` still run their full
@@ -395,7 +410,7 @@ test selector matches nothing. CI loads the non-admin token from
 `/pipelines/buildkite/terraform-provider-buildkite-main/buildkite_api_token_nonadmin`
 into `BUILDKITE_API_TOKEN` in the isolated non-admin step. The shared step also
 loads it as `BUILDKITE_NONADMIN_API_TOKEN` for its member-token selection. All
-three steps share the cross-build concurrency group with a limit of one, produce
+three steps run concurrently inside the cross-build acceptance gate, produce
 per-job JUnit and JSON reports, and use separate annotation contexts.
 
 #### Cache Registry acceptance tests
