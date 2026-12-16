@@ -8,6 +8,7 @@
 
 ### Fixed
 
+* `buildkite_pipeline_schedule` now keeps previously recorded environment variables when Buildkite hides them during refresh. Terraform warns that it cannot detect external changes to those values. Updating other schedule settings leaves the variables untouched.
 * `buildkite_organization_membership` now sends the required trigger choice when removing an active member. Set `disable_triggers_on_destroy` to `true` or `false` and run `terraform apply` before removing or replacing the resource. Downgrades and pending invitation revocations don't require this setting.
 
 ## [1.52.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.51.0...v1.52.0)
