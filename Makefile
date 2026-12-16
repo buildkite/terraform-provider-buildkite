@@ -19,6 +19,14 @@ vet:
 	go vet $(go list ./...)
 
 GOTESTSUM ?= go run gotest.tools/gotestsum@v1.13.0
+TESTACC_RUN ?= ^TestAcc
+TESTACC_FORMAT ?= testname
+
+# Opt-in CI reproduction: retain the acceptance gate but run only the image test.
+ifeq ($(TESTACC_AGENT_IMAGE_DIAGNOSTIC),1)
+testacc-isolated: TESTACC_RUN = ^TestAccBuildkiteClusterAgentImage$$
+testacc-isolated: TESTACC_FORMAT = standard-verbose
+endif
 
 # Organization-setting writers, their public-pipeline readers, and tests using
 # the persistent Rule fixture's trigger slot must share one exclusive CI step.
@@ -36,7 +44,7 @@ test:
 # The original targets retain full coverage for local use; CI skips shared tests.
 testacc-isolated: TESTACC_SKIP = $(TESTACC_SHARED)
 testacc testacc-isolated:
-	TF_ACC=1 $(GOTESTSUM) --format testname --junitfile "junit-${BUILDKITE_JOB_ID}.xml" --jsonfile "test-events-${BUILDKITE_JOB_ID}.jsonl" -- -count=1 -parallel=12 -run '^TestAcc' -skip '$(TESTACC_SKIP)' ./...
+	TF_ACC=1 $(GOTESTSUM) --format $(TESTACC_FORMAT) --junitfile "junit-${BUILDKITE_JOB_ID}.xml" --jsonfile "test-events-${BUILDKITE_JOB_ID}.jsonl" -- -count=1 -parallel=12 -run '$(TESTACC_RUN)' -skip '$(TESTACC_SKIP)' ./...
 
 # Shared lifecycles and lookups using a team maintainer's token with graphql,
 # write_pipelines, read_clusters, read_suites, write_suites, read_secrets_details,

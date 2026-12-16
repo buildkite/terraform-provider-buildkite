@@ -39,10 +39,23 @@ steps:
       docker-compose#v5.18.0:
         run: go
 
-  - label: acceptance tests - shared
-    key: testacc-shared
+  # Ordered gate steps admit one build's acceptance jobs at a time.
+  - label: open acceptance gate
+    key: testacc-gate-start
+    command: echo "Starting acceptance tests"
+    agents:
+      queue: "hosted"
     concurrency: 1
     concurrency_group: terraform-provider-acceptance-tests
+    retry:
+      automatic:
+        - exit_status: -1
+          limit: 2
+
+  - label: acceptance tests - shared
+    key: testacc-shared
+    if: build.env("TESTACC_AGENT_IMAGE_DIAGNOSTIC") != "1"
+    depends_on: testacc-gate-start
     command: .buildkite/steps/annotate.sh testacc-shared
     artifact_paths:
       - "test-events-*.jsonl"
@@ -75,8 +88,7 @@ steps:
 
   - label: acceptance tests
     key: testacc
-    concurrency: 1
-    concurrency_group: terraform-provider-acceptance-tests
+    depends_on: testacc-gate-start
     command: .buildkite/steps/annotate.sh testacc-isolated
     artifact_paths:
       - "test-events-*.jsonl"
@@ -111,8 +123,8 @@ steps:
 
   - label: acceptance tests - non-admin
     key: testacc-nonadmin
-    concurrency: 1
-    concurrency_group: terraform-provider-acceptance-tests
+    if: build.env("TESTACC_AGENT_IMAGE_DIAGNOSTIC") != "1"
+    depends_on: testacc-gate-start
     command: .buildkite/steps/annotate.sh testacc-nonadmin-isolated
     artifact_paths:
       - "test-events-*.jsonl"
@@ -142,6 +154,23 @@ steps:
         - exit_status: 2
           limit: 1
 
+  - label: close acceptance gate
+    key: testacc-gate-end
+    command: echo "Finished acceptance tests"
+    agents:
+      queue: "hosted"
+    concurrency: 1
+    concurrency_group: terraform-provider-acceptance-tests
+    depends_on:
+      - testacc-shared
+      - testacc
+      - testacc-nonadmin
+    allow_dependency_failure: true
+    retry:
+      automatic:
+        - exit_status: -1
+          limit: 2
+
   - label: "Security Scan"
     key: security_scan
     secrets:
@@ -155,6 +184,7 @@ steps:
           limit: 2
 
   - label: build
+    if: build.env("TESTACC_AGENT_IMAGE_DIAGNOSTIC") != "1"
     command: "make build-snapshot"
     agents:
       queue: "hosted"
