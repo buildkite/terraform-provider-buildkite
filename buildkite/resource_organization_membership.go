@@ -3,6 +3,7 @@ package buildkite
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,16 +23,17 @@ import (
 )
 
 type organizationMembershipResourceModel struct {
-	ID                 types.String `tfsdk:"id"`
-	Email              types.String `tfsdk:"email"`
-	UUID               types.String `tfsdk:"uuid"`
-	UserID             types.String `tfsdk:"user_id"`
-	InvitationID       types.String `tfsdk:"invitation_id"`
-	State              types.String `tfsdk:"state"`
-	Role               types.String `tfsdk:"role"`
-	SSOMode            types.String `tfsdk:"sso_mode"`
-	SendInvitation     types.Bool   `tfsdk:"send_invitation"`
-	DowngradeOnDestroy types.Bool   `tfsdk:"downgrade_on_destroy"`
+	ID                       types.String `tfsdk:"id"`
+	Email                    types.String `tfsdk:"email"`
+	UUID                     types.String `tfsdk:"uuid"`
+	UserID                   types.String `tfsdk:"user_id"`
+	InvitationID             types.String `tfsdk:"invitation_id"`
+	State                    types.String `tfsdk:"state"`
+	Role                     types.String `tfsdk:"role"`
+	SSOMode                  types.String `tfsdk:"sso_mode"`
+	SendInvitation           types.Bool   `tfsdk:"send_invitation"`
+	DowngradeOnDestroy       types.Bool   `tfsdk:"downgrade_on_destroy"`
+	DisableTriggersOnDestroy types.Bool   `tfsdk:"disable_triggers_on_destroy"`
 }
 
 type organizationMembershipResource struct{ client *Client }
@@ -69,10 +71,14 @@ func (r *organizationMembershipResource) Schema(_ context.Context, _ resource.Sc
 			listing all organization members. Once a user UUID is known, or an invitation supplies accepted_by,
 			refresh looks up that member directly through REST without an email lookup.
 
-			Destroy removes active members by default, including adopted members. Removing a member can
-			lose their team memberships and tokens; re-inviting them does not restore those. Set
-			` + "`downgrade_on_destroy = true`" + ` to retain active members with role MEMBER and unchanged SSO mode.
-			Pending invitations are always revoked on destroy. Apply a change to this flag before removing the resource.
+			Before removing or replacing an active member, including an adopted or imported member, set
+			` + "`disable_triggers_on_destroy`" + ` to true or false and run ` + "`terraform apply`" + ` to save the choice in state.
+			Destroy fails without a saved choice. If you already removed the resource block, restore it with
+			its original identity and apply the setting first. Removing a member can lose their team memberships
+			and tokens; re-inviting them does not restore those.
+
+			Alternatively, apply ` + "`downgrade_on_destroy = true`" + ` to retain active members with role MEMBER and unchanged
+			SSO mode. Downgrades and pending invitation revocations do not require a trigger choice.
 
 			Do not let SCIM and Terraform manage the same membership lifecycle. An externally removed member
 			remains tracked as pending if its tracked invitation is still pending, so destroy can revoke it;
@@ -143,6 +149,10 @@ func (r *organizationMembershipResource) Schema(_ context.Context, _ resource.Sc
 			"send_invitation": schema.BoolAttribute{
 				Optional: true, Computed: true, Default: booldefault.StaticBool(false),
 				MarkdownDescription: "Allow sending invitations to absent users and replacing pending invitations when role or SSO mode changes. Defaults to false.",
+			},
+			"disable_triggers_on_destroy": schema.BoolAttribute{
+				Optional:            true,
+				MarkdownDescription: "Set to true to disable the member's triggers on removal, or false to leave them unchanged. No default. Apply this setting before removing or replacing the resource.",
 			},
 			"downgrade_on_destroy": schema.BoolAttribute{
 				Optional: true, Computed: true, Default: booldefault.StaticBool(false),
@@ -458,7 +468,17 @@ func (r *organizationMembershipResource) Delete(ctx context.Context, req resourc
 }
 
 func (r *organizationMembershipResource) remove(ctx context.Context, state *organizationMembershipResourceModel) error {
-	member, invitation, err := r.lookup(ctx, state)
+	disableTriggers := state.DisableTriggersOnDestroy
+	missingChoice := disableTriggers.IsNull() || disableTriggers.IsUnknown()
+	// Check before revoking a tracked invitation and again if acceptance races with revocation.
+	lookup := func() (*organizationMembershipMember, *organizationMembershipInvitation, error) {
+		member, invitation, err := r.lookup(ctx, state)
+		if err == nil && member != nil && !state.DowngradeOnDestroy.ValueBool() && missingChoice {
+			return nil, nil, fmt.Errorf("set disable_triggers_on_destroy to true or false on the original membership resource and run terraform apply before removing or replacing it")
+		}
+		return member, invitation, err
+	}
+	member, invitation, err := lookup()
 	if err != nil {
 		return err
 	}
@@ -482,7 +502,7 @@ func (r *organizationMembershipResource) remove(ctx context.Context, state *orga
 			if remaining != nil && remaining.State == "pending" {
 				return fmt.Errorf("invitation is still pending but the API refused to revoke it")
 			}
-			member, _, err = r.lookup(ctx, state)
+			member, _, err = lookup()
 			if err != nil {
 				return err
 			}
@@ -495,7 +515,10 @@ func (r *organizationMembershipResource) remove(ctx context.Context, state *orga
 		if state.DowngradeOnDestroy.ValueBool() {
 			_, err = r.client.updateOrganizationMembershipMember(ctx, member, "member", "")
 		} else {
-			err = r.client.makeRequest(ctx, http.MethodDelete, r.client.organizationMembershipPath("members", member.ID), nil, nil)
+			endpoint := r.client.organizationMembershipPath("members", member.ID)
+			endpoint += fmt.Sprintf("?disable_triggers=%t", disableTriggers.ValueBool())
+			var disabledTriggers json.RawMessage
+			err = r.client.makeRequest(ctx, http.MethodDelete, endpoint, nil, &disabledTriggers)
 		}
 	}
 	if isAPIStatus(err, http.StatusNotFound) {
