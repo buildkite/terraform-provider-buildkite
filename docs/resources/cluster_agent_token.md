@@ -63,10 +63,11 @@ resource "buildkite_cluster_agent_token" "expiring_token" {
 
 - `allowed_ip_addresses` (List of String) A list of CIDR-notation IPv4 addresses from which agents can use this Cluster Agent Token.If not set, all IP addresses are allowed (the same as setting 0.0.0.0/0).
 - `expires_at` (String) The time at which the token expires, in RFC 3339 format with up to millisecond precision (e.g. `2030-01-01T00:00:00Z`) and at least 10 minutes in the future. If not set, the token never expires. Changing this value replaces the token, since the expiry cannot be updated.
+- `token_file` (String) Write the generated token once to a new file on the provider host instead of storing it in state. The path is stored in state. Changing it replaces the token. See [safe token delivery](../guides/agent-token).
 
 ### Read-Only
 
 - `cluster_uuid` (String) The UUID of the Cluster that this token belongs to.
 - `id` (String) The GraphQL ID of the token.
-- `token` (String, Sensitive) The token value used by an agent to register with the API.
+- `token` (String, Sensitive) The agent token. Stored in state unless `token_file` is set, in which case this is null.
 - `uuid` (String) The UUID of the token.

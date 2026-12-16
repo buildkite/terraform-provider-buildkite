@@ -26,6 +26,7 @@ type clusterAgentTokenResourceModel struct {
 	Uuid               types.String `tfsdk:"uuid"`
 	Description        types.String `tfsdk:"description"`
 	Token              types.String `tfsdk:"token"`
+	TokenFile          types.String `tfsdk:"token_file"`
 	ClusterId          types.String `tfsdk:"cluster_id"`
 	ClusterUuid        types.String `tfsdk:"cluster_uuid"`
 	AllowedIpAddresses types.List   `tfsdk:"allowed_ip_addresses"`
@@ -69,10 +70,11 @@ func (ct *clusterAgentToken) Schema(_ context.Context, _ resource.SchemaRequest,
 				Required:            true,
 				MarkdownDescription: "A description about what this cluster agent token is used for.",
 			},
+			"token_file": agentTokenFileAttribute(),
 			"token": resource_schema.StringAttribute{
 				Computed:            true,
 				Sensitive:           true,
-				MarkdownDescription: "The token value used by an agent to register with the API.",
+				MarkdownDescription: "The agent token. Stored in state unless `token_file` is set, in which case this is null.",
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.UseStateForUnknown(),
 				},
@@ -167,7 +169,8 @@ func (ct *clusterAgentToken) Create(ctx context.Context, req resource.CreateRequ
 	state.Id = types.StringValue(r.ClusterAgentTokenCreate.ClusterAgentToken.Id)
 	state.Uuid = types.StringValue(r.ClusterAgentTokenCreate.ClusterAgentToken.Uuid)
 	state.Description = types.StringValue(r.ClusterAgentTokenCreate.ClusterAgentToken.Description)
-	state.Token = types.StringValue(r.ClusterAgentTokenCreate.TokenValue)
+	state.TokenFile = plan.TokenFile
+	state.Token = deliverAgentToken(plan.TokenFile, r.ClusterAgentTokenCreate.TokenValue, &resp.Diagnostics)
 	state.ClusterId = types.StringValue(r.ClusterAgentTokenCreate.ClusterAgentToken.Cluster.Id)
 	state.ClusterUuid = types.StringValue(r.ClusterAgentTokenCreate.ClusterAgentToken.Cluster.Uuid)
 	state.AllowedIpAddresses = plan.AllowedIpAddresses

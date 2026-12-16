@@ -39,7 +39,7 @@ func TestNotificationServiceWriteOnlyURLLifecycle(t *testing.T) {
 				"enabled = true", "enabled = false", 1),
 			ConfigVariables: config.Variables{"webhook_url": config.StringVariable(url)},
 			ConfigPlanChecks: resource.ConfigPlanChecks{
-				PreApply: []plancheck.PlanCheck{notificationServicePlanExcludesSecrets{firstURL, rotatedURL}},
+				PreApply: []plancheck.PlanCheck{planExcludesSecrets{firstURL, rotatedURL}},
 			},
 			Check: resource.ComposeAggregateTestCheckFunc(
 				resource.TestCheckNoResourceAttr(address, "webhook.url"),
@@ -158,7 +158,7 @@ func TestNotificationServiceWriteOnlyURLAfterImport(t *testing.T) {
 				Config:          cfg,
 				ConfigVariables: variables,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{notificationServicePlanExcludesSecrets{api.webhookURL, newURL}},
+					PreApply: []plancheck.PlanCheck{planExcludesSecrets{api.webhookURL, newURL}},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckNoResourceAttr(address, "webhook.url"),
@@ -207,9 +207,9 @@ func notificationServiceWriteOnlyURLConfig(restURL, description string, version 
 		`url = "https://example.test/hook"`, fmt.Sprintf("url_wo = var.webhook_url\nurl_wo_version = %d", version), 1))
 }
 
-type notificationServicePlanExcludesSecrets []string
+type planExcludesSecrets []string
 
-func (secrets notificationServicePlanExcludesSecrets) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+func (secrets planExcludesSecrets) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
 	encoded, err := json.Marshal(req.Plan)
 	if err != nil {
 		resp.Error = err
@@ -217,7 +217,7 @@ func (secrets notificationServicePlanExcludesSecrets) CheckPlan(_ context.Contex
 	}
 	for _, secret := range secrets {
 		if strings.Contains(string(encoded), secret) {
-			resp.Error = fmt.Errorf("webhook secret was persisted in the plan")
+			resp.Error = fmt.Errorf("secret was persisted in the plan")
 			return
 		}
 	}
@@ -344,7 +344,7 @@ func TestNotificationServiceWriteOnlyTokenLifecycle(t *testing.T) {
 			ConfigVariables: config.Variables{"webhook_token": config.StringVariable(token)},
 			ConfigPlanChecks: resource.ConfigPlanChecks{
 				PreApply: []plancheck.PlanCheck{
-					notificationServicePlanExcludesSecrets{firstToken, rotatedToken},
+					planExcludesSecrets{firstToken, rotatedToken},
 					notificationServicePlansNullToken(address),
 				},
 			},
@@ -407,7 +407,7 @@ func TestNotificationServiceWriteOnlyTokenMigration(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(address, plancheck.ResourceActionUpdate),
-						notificationServicePlanExcludesSecrets{migratedToken},
+						planExcludesSecrets{migratedToken},
 						notificationServicePlansNullToken(address),
 					},
 				},
@@ -467,7 +467,7 @@ func TestNotificationServiceWriteOnlyTokenAfterImport(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(address, plancheck.ResourceActionUpdate),
-						notificationServicePlanExcludesSecrets{newToken},
+						planExcludesSecrets{newToken},
 						notificationServicePlansNullToken(address),
 					},
 				},

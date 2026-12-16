@@ -5,10 +5,13 @@ import (
 	"fmt"
 
 	"github.com/MakeNowJust/heredoc"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	resource_schema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
 	"github.com/shurcooL/graphql"
@@ -27,11 +30,32 @@ type agentTokenStateModel struct {
 	Description types.String `tfsdk:"description"`
 	Id          types.String `tfsdk:"id"`
 	Token       types.String `tfsdk:"token"`
+	TokenFile   types.String `tfsdk:"token_file"`
 	Uuid        types.String `tfsdk:"uuid"`
 }
 
 type agentTokenResource struct {
 	client *Client
+}
+
+func agentTokenFileAttribute() resource_schema.StringAttribute {
+	return resource_schema.StringAttribute{
+		Optional:            true,
+		MarkdownDescription: "Write the generated token once to a new file on the provider host instead of storing it in state. The path is stored in state. Changing it replaces the token. See [safe token delivery](../guides/agent-token).",
+		Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
+		PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+	}
+}
+
+func deliverAgentToken(file types.String, token string, diags *diag.Diagnostics) types.String {
+	if file.IsNull() {
+		return types.StringValue(token)
+	}
+	if err := writeAgentTokenFile(file.ValueString(), token); err != nil {
+		// Return the ID in state even on failure so Terraform can replace the token.
+		diags.AddError("Unable to write agent token", fmt.Sprintf("Buildkite created the token, but delivery failed: %s. Check the destination and replace the token; its value cannot be retrieved.", err))
+	}
+	return types.StringNull()
 }
 
 func newAgentTokenResource() resource.Resource {
@@ -85,7 +109,8 @@ func (at *agentTokenResource) Create(ctx context.Context, req resource.CreateReq
 
 	state.Description = types.StringPointerValue(r.AgentTokenCreate.AgentTokenEdge.Node.Description)
 	state.Id = types.StringValue(r.AgentTokenCreate.AgentTokenEdge.Node.Id)
-	state.Token = types.StringValue(r.AgentTokenCreate.TokenValue)
+	state.TokenFile = plan.TokenFile
+	state.Token = deliverAgentToken(plan.TokenFile, r.AgentTokenCreate.TokenValue, &resp.Diagnostics)
 	state.Uuid = types.StringValue(r.AgentTokenCreate.AgentTokenEdge.Node.Uuid)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
@@ -176,6 +201,7 @@ func (at *agentTokenResource) Read(ctx context.Context, req resource.ReadRequest
 	state.Description = types.StringPointerValue(r.AgentToken.Description)
 	state.Id = types.StringValue(r.AgentToken.Id)
 	state.Token = plan.Token // token is never returned after creation so use the existing value in state
+	state.TokenFile = plan.TokenFile
 	state.Uuid = types.StringValue(r.AgentToken.Uuid)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
@@ -199,10 +225,11 @@ func (agentTokenResource) Schema(ctx context.Context, req resource.SchemaRequest
 				Computed:            true,
 				MarkdownDescription: "The GraphQL ID of the agent token.",
 			},
+			"token_file": agentTokenFileAttribute(),
 			"token": resource_schema.StringAttribute{
 				Computed:            true,
 				Sensitive:           true,
-				MarkdownDescription: "The token value used by an agent to register with the API.",
+				MarkdownDescription: "The agent token. Stored in state unless `token_file` is set, in which case this is null.",
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.UseStateForUnknown(),
 				},

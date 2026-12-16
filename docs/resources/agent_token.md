@@ -27,9 +27,10 @@ resource "buildkite_agent_token" "default" {
 ### Optional
 
 - `description` (String) The description of the agent token. Used to help identify its use.
+- `token_file` (String) Write the generated token once to a new file on the provider host instead of storing it in state. The path is stored in state. Changing it replaces the token. See [safe token delivery](../guides/agent-token).
 
 ### Read-Only
 
 - `id` (String) The GraphQL ID of the agent token.
-- `token` (String, Sensitive) The token value used by an agent to register with the API.
+- `token` (String, Sensitive) The agent token. Stored in state unless `token_file` is set, in which case this is null.
 - `uuid` (String) The UUID of the agent token.
