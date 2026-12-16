@@ -290,6 +290,7 @@ func (ps *pipelineSchedule) Update(ctx context.Context, req resource.UpdateReque
 			"Unable to update Pipeline schedule",
 			fmt.Sprintf("Unable to update Pipeline schedule: %s", err.Error()),
 		)
+		return
 	}
 
 	plan.Id = state.Id

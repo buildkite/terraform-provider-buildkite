@@ -429,6 +429,49 @@ func TestPipelineScheduleReadHiddenEnv(t *testing.T) {
 	}
 }
 
+func TestPipelineScheduleReadHiddenEnvAfterFailedUpdate(t *testing.T) {
+	ctx := t.Context()
+	fake := &fakeGraphQLClient{handler: func(_ context.Context, req *genqlient.Request, resp *genqlient.Response) error {
+		if req.OpName == "updatePipelineSchedule" {
+			return gqlerror.List{&gqlerror.Error{Message: "Permission denied"}}
+		}
+		return json.Unmarshal([]byte(`{"node":{"__typename":"PipelineSchedule","id":"schedule","env":null,"pipeline":{"id":"pipeline"}}}`), resp.Data)
+	}}
+	r := &pipelineSchedule{client: &Client{genqlient: fake}}
+	var schema frameworkresource.SchemaResponse
+	r.Schema(ctx, frameworkresource.SchemaRequest{}, &schema)
+	state := tfsdk.State{Schema: schema.Schema}
+	plan := tfsdk.Plan{Schema: schema.Schema}
+	oldEnv, _ := types.MapValueFrom(ctx, types.StringType, map[string]string{"FOO": "old"})
+	newEnv, _ := types.MapValueFrom(ctx, types.StringType, map[string]string{"FOO": "new"})
+	model := pipelineScheduleResourceModel{Id: types.StringValue("schedule"), Env: oldEnv}
+	if d := state.Set(ctx, model); d.HasError() {
+		t.Fatal(d)
+	}
+	model.Env = newEnv
+	if d := plan.Set(ctx, model); d.HasError() {
+		t.Fatal(d)
+	}
+
+	update := frameworkresource.UpdateResponse{State: state}
+	r.Update(ctx, frameworkresource.UpdateRequest{State: state, Plan: plan}, &update)
+	if !update.Diagnostics.HasError() {
+		t.Fatal("expected the schedule update to fail")
+	}
+
+	read := frameworkresource.ReadResponse{State: update.State}
+	r.Read(ctx, frameworkresource.ReadRequest{State: update.State}, &read)
+	if read.Diagnostics.HasError() {
+		t.Fatal(read.Diagnostics)
+	}
+	if d := read.State.Get(ctx, &model); d.HasError() {
+		t.Fatal(d)
+	}
+	if !model.Env.Equal(oldEnv) {
+		t.Fatalf("expected the last applied environment %s, got %s", oldEnv, model.Env)
+	}
+}
+
 func TestPipelineScheduleUpdateEnv(t *testing.T) {
 	ctx := t.Context()
 	env, _ := types.MapValueFrom(ctx, types.StringType, map[string]string{"FOO": "bar"})
