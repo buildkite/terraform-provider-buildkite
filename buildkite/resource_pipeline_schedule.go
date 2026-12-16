@@ -3,6 +3,7 @@ package buildkite
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
+	"github.com/vektah/gqlparser/v2/gqlerror"
 )
 
 type pipelineSchedule struct {
@@ -105,7 +107,7 @@ func (ps *pipelineSchedule) Schema(ctx context.Context, req resource.SchemaReque
 			"env": resource_schema.MapAttribute{
 				ElementType:         types.StringType,
 				Optional:            true,
-				MarkdownDescription: "The environment variables that scheduled builds should use. An empty map (`{}`) is equivalent to omitting this attribute at the API level.",
+				MarkdownDescription: "The environment variables that scheduled builds should use. An empty map (`{}`) is equivalent to omitting this attribute at the API level. If Buildkite hides these values, Terraform keeps the previous state and cannot detect changes made outside Terraform or read existing values during import.",
 			},
 			"enabled": resource_schema.BoolAttribute{
 				Optional:            true,
@@ -194,13 +196,17 @@ func (ps *pipelineSchedule) Read(ctx context.Context, req resource.ReadRequest, 
 	defer cancel()
 
 	var apiResponse *getPipelineScheduleResponse
+	includeEnv := true
 	err := retry.RetryContext(requestCtx, timeouts, func() *retry.RetryError {
 		var err error
-
-		apiResponse, err = getPipelineSchedule(requestCtx,
-			ps.client.genqlient,
-			state.Id.ValueString(),
-		)
+		apiResponse, err = getPipelineSchedule(requestCtx, ps.client.genqlient, state.Id.ValueString(), includeEnv)
+		// Workload identities receive a scope error instead of a null env.
+		var errs gqlerror.List
+		if includeEnv && errors.As(err, &errs) && len(errs) == 1 &&
+			errs[0].Extensions["code"] == "INSUFFICIENT_SCOPE" && errs[0].Extensions["field"] == "PipelineSchedule.env" {
+			includeEnv = false
+			apiResponse, err = getPipelineSchedule(requestCtx, ps.client.genqlient, state.Id.ValueString(), includeEnv)
+		}
 
 		return retryContextError(err)
 	})
@@ -219,6 +225,10 @@ func (ps *pipelineSchedule) Read(ctx context.Context, req resource.ReadRequest, 
 				"Error getting Pipeline schedule: nil response",
 			)
 			return
+		}
+		if pipelineScheduleNode.Env == nil {
+			resp.Diagnostics.AddWarning("Cannot read pipeline schedule environment variables",
+				"Buildkite hid the environment variables for schedule "+state.Id.ValueString()+". Terraform kept the previous state and cannot detect changes made outside Terraform.")
 		}
 		updatePipelineScheduleNode(requestCtx, &state, *pipelineScheduleNode)
 		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
@@ -250,7 +260,6 @@ func (ps *pipelineSchedule) Update(ctx context.Context, req resource.UpdateReque
 		return
 	}
 
-	envVars := envVarsMapFromTfToString(ctx, plan.Env)
 	input := PipelineScheduleUpdateInput{
 		Id:       state.Id.ValueString(),
 		Label:    plan.Label.ValueStringPointer(),
@@ -258,8 +267,13 @@ func (ps *pipelineSchedule) Update(ctx context.Context, req resource.UpdateReque
 		Branch:   plan.Branch.ValueStringPointer(),
 		Commit:   plan.Commit.ValueStringPointer(),
 		Message:  plan.Message.ValueStringPointer(),
-		Env:      &envVars,
 		Enabled:  plan.Enabled.ValueBoolPointer(),
+	}
+	// Switching between null and {} must not clear hidden variables.
+	bothEmpty := len(plan.Env.Elements()) == 0 && len(state.Env.Elements()) == 0
+	if !bothEmpty && !plan.Env.Equal(state.Env) {
+		envVars := envVarsMapFromTfToString(ctx, plan.Env)
+		input.Env = &envVars
 	}
 
 	err := retryMutation(ctx, timeouts, func(ctx context.Context) *retry.RetryError {
@@ -366,6 +380,11 @@ func updatePipelineScheduleNode(ctx context.Context, psState *pipelineScheduleRe
 	psState.Cronline = types.StringPointerValue(psNode.Cronline)
 	psState.Message = types.StringPointerValue(psNode.Message)
 	psState.Enabled = types.BoolValue(psNode.Enabled)
+	psState.PipelineId = types.StringValue(psNode.Pipeline.Id)
+	// A null or omitted env is hidden. An empty list is a visible deletion.
+	if psNode.Env == nil {
+		return
+	}
 	newEnv := envVarsArrayToMap(ctx, psNode.Env)
 	// API returns empty for both `env = {}` and omitted env; preserve the
 	// prior state's shape when there are no env vars to avoid drift.
@@ -374,5 +393,4 @@ func updatePipelineScheduleNode(ctx context.Context, psState *pipelineScheduleRe
 	if !preserveEmptyMap {
 		psState.Env = newEnv
 	}
-	psState.PipelineId = types.StringValue(psNode.Pipeline.Id)
 }

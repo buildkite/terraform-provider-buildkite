@@ -11,8 +11,6 @@ fragment PipelineScheduleValues on PipelineSchedule {
     commit
     # @genqlient(pointer: true)
     branch
-    # @genqlient(pointer: true)
-    env    
     enabled 
 
     pipeline {
@@ -21,11 +19,14 @@ fragment PipelineScheduleValues on PipelineSchedule {
 }
 
 query getPipelineSchedule(
-    $id: ID! 
+    $id: ID!
+    $includeEnv: Boolean!
 ){
     node(id: $id) {
         ... on PipelineSchedule {
             ...PipelineScheduleValues
+            # @genqlient(pointer: true)
+            env @include(if: $includeEnv)
         }
     }
 }
@@ -81,7 +82,7 @@ mutation createPipelineSchedule(
 # @genqlient(for: "PipelineScheduleUpdateInput.message", pointer: true)
 # @genqlient(for: "PipelineScheduleUpdateInput.commit", pointer: true)
 # @genqlient(for: "PipelineScheduleUpdateInput.branch", pointer: true)
-# @genqlient(for: "PipelineScheduleUpdateInput.env", pointer: true)
+# @genqlient(for: "PipelineScheduleUpdateInput.env", pointer: true, omitempty: true)
 # @genqlient(for: "PipelineScheduleUpdateInput.enabled", pointer: true)
 mutation updatePipelineSchedule( 
     $input: PipelineScheduleUpdateInput!

@@ -2,6 +2,7 @@ package buildkite
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -92,7 +93,7 @@ func TestAccNonAdminPipelineSchedule(t *testing.T) {
 			resource.TestCheckResourceAttrPair("buildkite_pipeline_schedule.schedule", "pipeline_id", "buildkite_pipeline.pipeline", "id"),
 			func(s *terraform.State) error {
 				schedule := s.RootModule().Resources["buildkite_pipeline_schedule.schedule"]
-				remote, err := getPipelineSchedule(context.Background(), genqlientGraphql, schedule.Primary.ID)
+				remote, err := getPipelineSchedule(context.Background(), genqlientGraphql, schedule.Primary.ID, true)
 				if err != nil {
 					return err
 				}
@@ -185,7 +186,7 @@ func TestAccBuildkitePipelineSchedule(t *testing.T) {
 	loadPipelineSchedule := func(schedule *PipelineScheduleValues) resource.TestCheckFunc {
 		return func(s *terraform.State) error {
 			scheduleRes := s.RootModule().Resources["buildkite_pipeline_schedule.pipeline"]
-			resp, err := getPipelineSchedule(context.Background(), genqlientGraphql, scheduleRes.Primary.ID)
+			resp, err := getPipelineSchedule(context.Background(), genqlientGraphql, scheduleRes.Primary.ID, true)
 			if err != nil {
 				return err
 			}
@@ -388,6 +389,96 @@ func TestAccBuildkitePipelineSchedule(t *testing.T) {
 	})
 }
 
+func TestPipelineScheduleReadHiddenEnv(t *testing.T) {
+	ctx := t.Context()
+	for _, field := range []string{"", "PipelineSchedule.env", "PipelineSchedule.branch"} {
+		t.Run("denied="+field, func(t *testing.T) {
+			fake := &fakeGraphQLClient{handler: func(_ context.Context, req *genqlient.Request, resp *genqlient.Response) error {
+				if field != "" && req.Variables.(*__getPipelineScheduleInput).IncludeEnv {
+					return gqlerror.List{&gqlerror.Error{Message: "scope denied", Extensions: map[string]any{"code": "INSUFFICIENT_SCOPE", "field": field}}}
+				}
+				return json.Unmarshal([]byte(`{"node":{"__typename":"PipelineSchedule","id":"schedule","branch":"next","env":null,"pipeline":{"id":"pipeline"}}}`), resp.Data)
+			}}
+			r := &pipelineSchedule{client: &Client{genqlient: fake}}
+			var schema frameworkresource.SchemaResponse
+			r.Schema(ctx, frameworkresource.SchemaRequest{}, &schema)
+			state := tfsdk.State{Schema: schema.Schema}
+			env, _ := types.MapValueFrom(ctx, types.StringType, map[string]string{"FOO": "bar"})
+			if d := state.Set(ctx, pipelineScheduleResourceModel{Id: types.StringValue("schedule"), Env: env}); d.HasError() {
+				t.Fatal(d)
+			}
+			resp := frameworkresource.ReadResponse{State: state}
+			r.Read(ctx, frameworkresource.ReadRequest{State: state}, &resp)
+			if field == "PipelineSchedule.branch" {
+				if !resp.Diagnostics.HasError() {
+					t.Fatal("expected unrelated scope error")
+				}
+				return
+			}
+			if resp.Diagnostics.HasError() || resp.Diagnostics.WarningsCount() != 1 {
+				t.Fatalf("expected a warning: %v", resp.Diagnostics)
+			}
+			var got pipelineScheduleResourceModel
+			if d := resp.State.Get(ctx, &got); d.HasError() {
+				t.Fatal(d)
+			}
+			if !got.Env.Equal(env) || got.Branch.ValueString() != "next" {
+				t.Fatalf("unexpected refresh: %+v", got)
+			}
+		})
+	}
+}
+
+func TestPipelineScheduleUpdateEnv(t *testing.T) {
+	ctx := t.Context()
+	env, _ := types.MapValueFrom(ctx, types.StringType, map[string]string{"FOO": "bar"})
+	changed, _ := types.MapValueFrom(ctx, types.StringType, map[string]string{"FOO": "new"})
+	empty, _ := types.MapValueFrom(ctx, types.StringType, map[string]string{})
+	for _, tc := range []struct {
+		name    string
+		prior   types.Map
+		planned types.Map
+		want    string
+	}{
+		{"unchanged", env, env, ""},
+		{"empty after import", types.MapNull(types.StringType), empty, ""},
+		{"changed", env, changed, `"FOO=\"new\"\n"`},
+		{"removed", env, types.MapNull(types.StringType), `""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var vars struct{ Input map[string]json.RawMessage }
+			fake := &fakeGraphQLClient{handler: func(_ context.Context, req *genqlient.Request, _ *genqlient.Response) error {
+				data, err := json.Marshal(req.Variables)
+				if err != nil {
+					return err
+				}
+				return json.Unmarshal(data, &vars)
+			}}
+			r := &pipelineSchedule{client: &Client{genqlient: fake}}
+			var schema frameworkresource.SchemaResponse
+			r.Schema(ctx, frameworkresource.SchemaRequest{}, &schema)
+			state := tfsdk.State{Schema: schema.Schema}
+			plan := tfsdk.Plan{Schema: schema.Schema}
+			model := pipelineScheduleResourceModel{Id: types.StringValue("schedule"), Branch: types.StringValue("main"), Env: tc.prior}
+			if d := state.Set(ctx, model); d.HasError() {
+				t.Fatal(d)
+			}
+			model.Branch, model.Env = types.StringValue("next"), tc.planned
+			if d := plan.Set(ctx, model); d.HasError() {
+				t.Fatal(d)
+			}
+			resp := frameworkresource.UpdateResponse{State: state}
+			r.Update(ctx, frameworkresource.UpdateRequest{State: state, Plan: plan}, &resp)
+			if resp.Diagnostics.HasError() {
+				t.Fatal(resp.Diagnostics)
+			}
+			if string(vars.Input["branch"]) != `"next"` || string(vars.Input["env"]) != tc.want {
+				t.Fatalf("unexpected input: %s", vars.Input)
+			}
+		})
+	}
+}
+
 func TestUpdatePipelineScheduleNodeEnvDiscriminator(t *testing.T) {
 	ctx := context.Background()
 	label, cronline, branch, commit, message := "lbl", "0 * * * *", "main", "HEAD", ""
@@ -404,7 +495,7 @@ func TestUpdatePipelineScheduleNodeEnvDiscriminator(t *testing.T) {
 		{
 			name:     "empty map preserved when API returns no env vars",
 			priorEnv: emptyMap,
-			apiEnv:   nil,
+			apiEnv:   []*string{},
 			want: func(t *testing.T, got types.Map) {
 				if got.IsNull() || len(got.Elements()) != 0 {
 					t.Errorf("expected non-null empty map, got %v", got)
@@ -414,7 +505,7 @@ func TestUpdatePipelineScheduleNodeEnvDiscriminator(t *testing.T) {
 		{
 			name:     "null preserved when API returns no env vars",
 			priorEnv: types.MapNull(types.StringType),
-			apiEnv:   nil,
+			apiEnv:   []*string{},
 			want: func(t *testing.T, got types.Map) {
 				if !got.IsNull() {
 					t.Errorf("expected null, got %v", got)
@@ -424,7 +515,7 @@ func TestUpdatePipelineScheduleNodeEnvDiscriminator(t *testing.T) {
 		{
 			name:     "populated state overwritten with null on out-of-band env deletion",
 			priorEnv: populatedMap,
-			apiEnv:   nil,
+			apiEnv:   []*string{},
 			want: func(t *testing.T, got types.Map) {
 				if !got.IsNull() {
 					t.Errorf("expected null to surface drift, got %v", got)
@@ -457,6 +548,7 @@ func TestUpdatePipelineScheduleNodeEnvDiscriminator(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			state := &pipelineScheduleResourceModel{Env: tt.priorEnv}
 			node := getPipelineScheduleNodePipelineSchedule{
+				Env: tt.apiEnv,
 				PipelineScheduleValues: PipelineScheduleValues{
 					Id:       "schedule-id",
 					Uuid:     "schedule-uuid",
@@ -465,7 +557,6 @@ func TestUpdatePipelineScheduleNodeEnvDiscriminator(t *testing.T) {
 					Message:  &message,
 					Commit:   &commit,
 					Branch:   &branch,
-					Env:      tt.apiEnv,
 					Enabled:  true,
 					Pipeline: PipelineScheduleValuesPipeline{Id: "pipeline-id"},
 				},
@@ -483,7 +574,7 @@ func testAccCheckPipelineScheduleDestroy(s *terraform.State) error {
 			continue
 		}
 
-		resp, err := getPipelineSchedule(context.Background(), genqlientGraphql, rs.Primary.ID)
+		resp, err := getPipelineSchedule(context.Background(), genqlientGraphql, rs.Primary.ID, true)
 		if err != nil {
 			if isResourceNotFoundError(err) {
 				continue
