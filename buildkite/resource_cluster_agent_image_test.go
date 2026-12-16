@@ -167,13 +167,14 @@ func fakeClusterAgentImageConfig(server *httptest.Server, dockerfile string) str
 }
 
 func TestUnitBuildkiteClusterAgentImageWaitsForItsBuild(t *testing.T) {
+	t.Setenv("BUILDKITE_AGENT_IMAGE_DIAGNOSTIC", "1")
 	server, api := newFakeClusterAgentImageAPI(t)
 	api.buildingReads = 2
 
 	const name = "buildkite_cluster_agent_image.ruby"
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: protoV6ProviderFactories(),
+		ProtoV6ProviderFactories: agentImageDiagnosticProviderFactories(t),
 		CheckDestroy:             api.checkImages(),
 		Steps: []resource.TestStep{
 			{
@@ -458,7 +459,7 @@ func TestAccBuildkiteClusterAgentImage(t *testing.T) {
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
-		ProtoV6ProviderFactories: protoV6ProviderFactories(),
+		ProtoV6ProviderFactories: agentImageDiagnosticProviderFactories(t),
 		Steps: []resource.TestStep{
 			{
 				Config: config,

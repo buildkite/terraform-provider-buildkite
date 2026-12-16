@@ -126,6 +126,19 @@ hosted-agent image build times. Override it with `TESTACC_TIMEOUT`, for example
 `make testacc TESTACC_TIMEOUT=20m`. This timeout does not include compilation or
 CI job setup.
 
+For an agent-image readiness investigation, start a new CI build with
+`BUILDKITE_AGENT_IMAGE_DIAGNOSTIC=1`. The admin acceptance job then runs only
+`TestAccBuildkiteClusterAgentImage` with verbose, allowlisted HTTP diagnostics.
+The shared and nonadmin acceptance jobs and packaging are skipped; the normal
+concurrency gate still applies. This is a diagnostic run, not full acceptance
+validation. Start a normal build without the flag before merging.
+
+Diagnostics are implemented only in the test binary. They report UTC timestamps,
+elapsed times, cluster/profile IDs, HTTP outcomes, and the exact returned image
+status. Request durations include any HTTP retries and backoff. They do not
+enable Terraform debug logging or print credentials,
+Dockerfiles, response headers, or error bodies.
+
 The isolated jobs retain Go parallelism of 12 within each job. Their resources use
 unique names, and they must not depend on settings or persistent fixture slots
 modified by the shared tests. Keep new writers and their dependent readers in the

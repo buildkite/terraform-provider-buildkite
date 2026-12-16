@@ -54,6 +54,7 @@ steps:
 
   - label: acceptance tests - shared
     key: testacc-shared
+    if: build.env("BUILDKITE_AGENT_IMAGE_DIAGNOSTIC") != "1"
     depends_on: testacc-gate-start
     command: .buildkite/steps/annotate.sh testacc-shared
     artifact_paths:
@@ -122,6 +123,7 @@ steps:
 
   - label: acceptance tests - non-admin
     key: testacc-nonadmin
+    if: build.env("BUILDKITE_AGENT_IMAGE_DIAGNOSTIC") != "1"
     depends_on: testacc-gate-start
     command: .buildkite/steps/annotate.sh testacc-nonadmin-isolated
     artifact_paths:
@@ -182,6 +184,7 @@ steps:
           limit: 2
 
   - label: build
+    if: build.env("BUILDKITE_AGENT_IMAGE_DIAGNOSTIC") != "1"
     command: "make build-snapshot"
     agents:
       queue: "hosted"
