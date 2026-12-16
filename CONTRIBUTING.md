@@ -127,7 +127,7 @@ hosted-agent image build times. Override it with `TESTACC_TIMEOUT`, for example
 CI job setup.
 
 For an agent-image readiness investigation, start a new CI build with
-`BUILDKITE_AGENT_IMAGE_DIAGNOSTIC=1`. The admin acceptance job then runs only
+`TESTACC_AGENT_IMAGE_DIAGNOSTIC=1`. The admin acceptance job then runs only
 `TestAccBuildkiteClusterAgentImage` with verbose, allowlisted HTTP diagnostics.
 The shared and nonadmin acceptance jobs and packaging are skipped; the normal
 concurrency gate still applies. This is a diagnostic run, not full acceptance

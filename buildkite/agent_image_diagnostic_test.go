@@ -21,7 +21,7 @@ import (
 // logging. Only the live agent-image test opts into this provider wrapper.
 func agentImageDiagnosticProviderFactories(t *testing.T) map[string]func() (tfprotov6.ProviderServer, error) {
 	t.Helper()
-	if os.Getenv("BUILDKITE_AGENT_IMAGE_DIAGNOSTIC") != "1" {
+	if os.Getenv("TESTACC_AGENT_IMAGE_DIAGNOSTIC") != "1" {
 		return protoV6ProviderFactories()
 	}
 	p := &agentImageDiagnosticProvider{

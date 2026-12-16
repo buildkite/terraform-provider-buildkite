@@ -167,7 +167,7 @@ func fakeClusterAgentImageConfig(server *httptest.Server, dockerfile string) str
 }
 
 func TestUnitBuildkiteClusterAgentImageWaitsForItsBuild(t *testing.T) {
-	t.Setenv("BUILDKITE_AGENT_IMAGE_DIAGNOSTIC", "1")
+	t.Setenv("TESTACC_AGENT_IMAGE_DIAGNOSTIC", "1")
 	server, api := newFakeClusterAgentImageAPI(t)
 	api.buildingReads = 2
 

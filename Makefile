@@ -24,7 +24,7 @@ TESTACC_RUN ?= ^TestAcc
 TESTACC_FORMAT ?= testname
 
 # Opt-in CI reproduction: retain the acceptance gate but run only the image test.
-ifeq ($(BUILDKITE_AGENT_IMAGE_DIAGNOSTIC),1)
+ifeq ($(TESTACC_AGENT_IMAGE_DIAGNOSTIC),1)
 testacc-isolated: TESTACC_RUN = ^TestAccBuildkiteClusterAgentImage$$
 testacc-isolated: TESTACC_FORMAT = standard-verbose
 endif
