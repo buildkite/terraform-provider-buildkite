@@ -6,6 +6,10 @@
 
 * `buildkite_signed_pipeline_steps` now signs with ES384 when `aws_kms_key` refers to an AWS KMS `ECC_NIST_P384` key. This requires `buildkite-agent` 4.15.0 or later; Terraform signs with the key regardless of agent version, but an older agent rejects it at startup.
 
+### Fixed
+
+* `buildkite_pipeline_schedule` now keeps previously recorded environment variables when Buildkite hides them during refresh. Terraform warns that it cannot detect external changes to those values. Updating other schedule settings leaves the variables untouched.
+
 ## [1.52.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.51.0...v1.52.0)
 
 ### Features
