@@ -19,7 +19,6 @@ vet:
 	go vet $(go list ./...)
 
 GOTESTSUM ?= go run gotest.tools/gotestsum@v1.13.0
-TESTACC_TIMEOUT ?= 15m
 TESTACC_RUN ?= ^TestAcc
 TESTACC_FORMAT ?= testname
 
@@ -45,7 +44,7 @@ test:
 # The original targets retain full coverage for local use; CI skips shared tests.
 testacc-isolated: TESTACC_SKIP = $(TESTACC_SHARED)
 testacc testacc-isolated:
-	TF_ACC=1 $(GOTESTSUM) --format $(TESTACC_FORMAT) --junitfile "junit-${BUILDKITE_JOB_ID}.xml" --jsonfile "test-events-${BUILDKITE_JOB_ID}.jsonl" -- -count=1 -timeout=$(TESTACC_TIMEOUT) -parallel=12 -run '$(TESTACC_RUN)' -skip '$(TESTACC_SKIP)' ./...
+	TF_ACC=1 $(GOTESTSUM) --format $(TESTACC_FORMAT) --junitfile "junit-${BUILDKITE_JOB_ID}.xml" --jsonfile "test-events-${BUILDKITE_JOB_ID}.jsonl" -- -count=1 -parallel=12 -run '$(TESTACC_RUN)' -skip '$(TESTACC_SKIP)' ./...
 
 # Shared lifecycles and lookups using a team maintainer's token with graphql,
 # write_pipelines, read_clusters, read_suites, write_suites, read_secrets_details,
@@ -55,15 +54,15 @@ testacc-nonadmin-isolated: TESTACC_SKIP = $(TESTACC_SHARED)
 testacc-nonadmin testacc-nonadmin-isolated:
 	@tests="$$(TF_ACC= go test ./buildkite -list '^TestAccNonAdmin')" || exit $$?; \
 		printf '%s\n' "$$tests" | grep '^TestAccNonAdmin' | grep -Ev '$(TESTACC_SKIP)' >/dev/null || { echo 'No non-admin acceptance tests found' >&2; exit 1; }
-	TF_ACC=1 BUILDKITE_ACCEPTANCE_NONADMIN=1 $(GOTESTSUM) --format testname --junitfile "junit-${BUILDKITE_JOB_ID}.xml" --jsonfile "test-events-${BUILDKITE_JOB_ID}.jsonl" -- -count=1 -timeout=$(TESTACC_TIMEOUT) -parallel=12 -run '^TestAccNonAdmin' -skip '$(TESTACC_SKIP)' ./buildkite
+	TF_ACC=1 BUILDKITE_ACCEPTANCE_NONADMIN=1 $(GOTESTSUM) --format testname --junitfile "junit-${BUILDKITE_JOB_ID}.xml" --jsonfile "test-events-${BUILDKITE_JOB_ID}.jsonl" -- -count=1 -parallel=12 -run '^TestAccNonAdmin' -skip '$(TESTACC_SKIP)' ./buildkite
 
 # Run both credential selections even if one fails, without overwriting reports.
 # Go's parallel limit also serializes shared tests that use resource.ParallelTest.
 testacc-shared:
 	@test -n "$$BUILDKITE_NONADMIN_API_TOKEN" || { echo 'BUILDKITE_NONADMIN_API_TOKEN is required' >&2; exit 1; }
 	@status=0; \
-		TF_ACC=1 $(GOTESTSUM) --format testname --junitfile "junit-${BUILDKITE_JOB_ID}-shared-admin.xml" --jsonfile "test-events-${BUILDKITE_JOB_ID}-shared-admin.jsonl" -- -count=1 -timeout=$(TESTACC_TIMEOUT) -parallel=1 -run '$(TESTACC_SHARED)' ./buildkite || status=$$?; \
-		TF_ACC=1 BUILDKITE_API_TOKEN="$$BUILDKITE_NONADMIN_API_TOKEN" BUILDKITE_ACCEPTANCE_NONADMIN=1 $(GOTESTSUM) --format testname --junitfile "junit-${BUILDKITE_JOB_ID}-shared-nonadmin.xml" --jsonfile "test-events-${BUILDKITE_JOB_ID}-shared-nonadmin.jsonl" -- -count=1 -timeout=$(TESTACC_TIMEOUT) -parallel=1 -run '^TestAccNonAdminOrganizationRuleCreate$$' ./buildkite || status=$$?; \
+		TF_ACC=1 $(GOTESTSUM) --format testname --junitfile "junit-${BUILDKITE_JOB_ID}-shared-admin.xml" --jsonfile "test-events-${BUILDKITE_JOB_ID}-shared-admin.jsonl" -- -count=1 -parallel=1 -run '$(TESTACC_SHARED)' ./buildkite || status=$$?; \
+		TF_ACC=1 BUILDKITE_API_TOKEN="$$BUILDKITE_NONADMIN_API_TOKEN" BUILDKITE_ACCEPTANCE_NONADMIN=1 $(GOTESTSUM) --format testname --junitfile "junit-${BUILDKITE_JOB_ID}-shared-nonadmin.xml" --jsonfile "test-events-${BUILDKITE_JOB_ID}-shared-nonadmin.jsonl" -- -count=1 -parallel=1 -run '^TestAccNonAdminOrganizationRuleCreate$$' ./buildkite || status=$$?; \
 		exit $$status
 
 # Destructive: remove marked acceptance resources strictly older than 24 hours.

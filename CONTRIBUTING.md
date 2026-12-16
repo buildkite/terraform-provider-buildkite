@@ -121,11 +121,6 @@ single dependency prevents the closing gate from running, even with
 `allow_dependency_failure: true`, so the gate no longer guarantees exclusion
 while the other acceptance jobs finish.
 
-Acceptance targets use a 15-minute Go timeout per package to allow for variable
-hosted-agent image build times. Override it with `TESTACC_TIMEOUT`, for example
-`make testacc TESTACC_TIMEOUT=20m`. This timeout does not include compilation or
-CI job setup.
-
 For an agent-image readiness investigation, start a new CI build with
 `TESTACC_AGENT_IMAGE_DIAGNOSTIC=1`. The admin acceptance job then runs only
 `TestAccBuildkiteClusterAgentImage` with verbose, allowlisted HTTP diagnostics.
