@@ -42,6 +42,7 @@ type membershipAPI struct {
 	created            int
 	revoked            int
 	deleted            int
+	disableTriggers    string
 	patches            []map[string]string
 	acceptOnRevoke     bool
 	status             int
@@ -151,10 +152,18 @@ func (a *membershipAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.patches = append(a.patches, payload)
 		result = a.member
 	case r.Method == "DELETE" && r.URL.Path == base+"members/"+membershipUserUUID:
+		a.disableTriggers = r.URL.Query().Get("disable_triggers")
+		if a.disableTriggers != "true" && a.disableTriggers != "false" {
+			http.Error(w, `{"message":"disable_triggers is required"}`, http.StatusUnprocessableEntity)
+			return
+		}
 		a.member = nil
 		a.deleted++
-		w.WriteHeader(http.StatusNoContent)
-		return
+		if a.disableTriggers == "false" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		result = map[string]any{"disabled_triggers": []string{"trigger-id"}}
 	case r.Method == "GET" && r.URL.Path == base+"invitations":
 		items := []map[string]any{}
 		links := map[string]string{}
@@ -267,7 +276,7 @@ func TestOrganizationMembershipAdoptUpdateImport(t *testing.T) {
 					},
 					{ResourceName: membershipAddress, ImportState: true, ImportStateVerify: true},
 					{
-						Config: membershipConfig(s.URL, identity+"\nrole = \"MEMBER\"\nsso_mode = \"REQUIRED\""),
+						Config: membershipConfig(s.URL, identity+"\nrole = \"MEMBER\"\nsso_mode = \"REQUIRED\"\ndisable_triggers_on_destroy = false"),
 						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 							plancheck.ExpectResourceAction(membershipAddress, plancheck.ResourceActionUpdate),
 							// Unknown identity values would force replacement of dependent team memberships.
@@ -283,6 +292,9 @@ func TestOrganizationMembershipAdoptUpdateImport(t *testing.T) {
 			})
 			api.mu.Lock()
 			defer api.mu.Unlock()
+			if api.disableTriggers != "false" {
+				t.Fatalf("expected disable_triggers=false, got %q", api.disableTriggers)
+			}
 			if api.created != 0 || api.deleted != 1 || api.member != nil || len(api.patches) != 2 {
 				t.Fatalf("adoption lifecycle: created=%d deleted=%d member=%v patches=%v", api.created, api.deleted, api.member, api.patches)
 			}
@@ -311,7 +323,8 @@ func TestOrganizationMembershipImportEmailReconciliation(t *testing.T) {
 			} else {
 				api.member = map[string]any{"id": id, "email": "jane@example.com", "role": "member", "sso_mode": "required"}
 			}
-			config := membershipConfig(s.URL, fmt.Sprintf("email = %q\nrole = \"MEMBER\"\nsso_mode = \"REQUIRED\"", tc.email))
+			attributes := fmt.Sprintf("email = %q\nrole = \"MEMBER\"\nsso_mode = \"REQUIRED\"", tc.email)
+			config := membershipConfig(s.URL, attributes)
 			otherIdentity := `uuid = "00000000-0000-4000-8000-000000000003"`
 			if tc.pending {
 				otherIdentity = `email = "someone.else@example.com"`
@@ -370,6 +383,7 @@ func TestOrganizationMembershipImportEmailReconciliation(t *testing.T) {
 							plancheck.ExpectResourceAction(membershipAddress, plancheck.ResourceActionDestroyBeforeCreate),
 						}},
 					},
+					{Config: membershipConfig(s.URL, attributes+"\ndisable_triggers_on_destroy = true")},
 				},
 			})
 		})
@@ -379,7 +393,7 @@ func TestOrganizationMembershipImportEmailReconciliation(t *testing.T) {
 func TestOrganizationMembershipImportBlockEmailReconciliation(t *testing.T) {
 	s, api := newMembershipAPI(t)
 	api.member = map[string]any{"id": membershipUserUUID, "email": "jane@example.com", "role": "member", "sso_mode": "required"}
-	config := membershipConfig(s.URL, "email = \"jane.invited@example.com\"\nrole = \"MEMBER\"\nsso_mode = \"REQUIRED\"")
+	config := membershipConfig(s.URL, "email = \"jane.invited@example.com\"\nrole = \"MEMBER\"\nsso_mode = \"REQUIRED\"\ndisable_triggers_on_destroy = true")
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: protoV6ProviderFactories(),
 		Steps: []resource.TestStep{
@@ -431,7 +445,7 @@ func TestOrganizationMembershipImportReconciliationRetry(t *testing.T) {
 	s, api := newMembershipAPI(t)
 	api.member = map[string]any{"id": membershipUserUUID, "email": "jane@example.com", "role": "member", "sso_mode": "required"}
 	api.patchStatus = http.StatusForbidden
-	config := membershipConfig(s.URL, "email = \"jane.invited@example.com\"\nrole = \"ADMIN\"\nsso_mode = \"REQUIRED\"")
+	config := membershipConfig(s.URL, "email = \"jane.invited@example.com\"\nrole = \"ADMIN\"\nsso_mode = \"REQUIRED\"\ndisable_triggers_on_destroy = false")
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: protoV6ProviderFactories(),
 		Steps: []resource.TestStep{
@@ -531,7 +545,7 @@ func TestOrganizationMembershipPendingBecomesActive(t *testing.T) {
 		t.Run(fmt.Sprintf("accepted_by_present=%t", accepted), func(t *testing.T) {
 			s, api := newMembershipAPI(t)
 			api.invitation = map[string]any{"id": "invite", "email": "jane@example.com", "state": "pending", "role": "member", "sso_mode": "required"}
-			config := membershipConfig(s.URL, "email = \"jane@example.com\"\nrole = \"MEMBER\"\nsso_mode = \"REQUIRED\"")
+			config := membershipConfig(s.URL, "email = \"jane@example.com\"\nrole = \"MEMBER\"\nsso_mode = \"REQUIRED\"\ndisable_triggers_on_destroy = true")
 			resource.UnitTest(t, resource.TestCase{
 				ProtoV6ProviderFactories: protoV6ProviderFactories(),
 				Steps: []resource.TestStep{
@@ -582,6 +596,9 @@ func TestOrganizationMembershipPendingBecomesActive(t *testing.T) {
 			wantRevoked := 0
 			if !accepted {
 				wantRevoked = 1
+			}
+			if api.disableTriggers != "true" {
+				t.Fatalf("expected disable_triggers=true after acceptance, got %q", api.disableTriggers)
 			}
 			if api.memberListRequests != 0 || api.graphQLRequests != 0 || api.deleted != 1 || api.revoked != wantRevoked || api.created != 0 {
 				t.Fatalf("subsequent refresh and destroy must follow UUID: list=%d graphql=%d deleted=%d revoked=%d created=%d", api.memberListRequests, api.graphQLRequests, api.deleted, api.revoked, api.created)
@@ -654,6 +671,7 @@ send_invitation = true`)
 	updated := membershipConfig(s.URL, `email = "jane@example.com"
 role = "MEMBER"
 sso_mode = "REQUIRED"
+disable_triggers_on_destroy = true
 send_invitation = true`)
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: protoV6ProviderFactories(),
@@ -784,6 +802,7 @@ func TestOrganizationMembershipFailedAdoptionDoesNotTaintMember(t *testing.T) {
 	api.patchStatus = http.StatusForbidden
 	config := membershipConfig(s.URL, `email = "jane@example.com"
 role = "ADMIN"
+disable_triggers_on_destroy = false
 sso_mode = "OPTIONAL"`)
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: protoV6ProviderFactories(),
@@ -885,7 +904,7 @@ func TestOrganizationMembershipAcceptanceDuringTerraformUpdate(t *testing.T) {
 				Steps: []resource.TestStep{
 					{Config: membershipConfig(s.URL, "email = \"jane@example.com\"\nrole = \"ADMIN\"\nsso_mode = \"OPTIONAL\"\nsend_invitation = true")},
 					{
-						Config: membershipConfig(s.URL, "email = \"jane@example.com\"\nrole = \"MEMBER\"\nsso_mode = \"REQUIRED\"\nsend_invitation = true"),
+						Config: membershipConfig(s.URL, "email = \"jane@example.com\"\nrole = \"MEMBER\"\nsso_mode = \"REQUIRED\"\nsend_invitation = true\ndisable_triggers_on_destroy = false"),
 						ConfigPlanChecks: resource.ConfigPlanChecks{
 							PreApply: []plancheck.PlanCheck{
 								plancheck.ExpectResourceAction(membershipAddress, plancheck.ResourceActionUpdate),
@@ -918,8 +937,10 @@ func TestOrganizationMembershipDestroyTrackedPendingInvitation(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		missing      bool
+		remove       bool
 		revokeStatus int
 	}{
+		{name: "removal without a trigger choice", remove: true},
 		{name: "downgrade"},
 		{name: "member already removed", missing: true},
 		{name: "revocation forbidden", revokeStatus: http.StatusForbidden},
@@ -935,11 +956,17 @@ func TestOrganizationMembershipDestroyTrackedPendingInvitation(t *testing.T) {
 			r := &organizationMembershipResource{client: &Client{organization: "acme", restURL: s.URL, http: s.Client()}}
 			state := organizationMembershipResourceModel{
 				ID: types.StringValue("invite"), UUID: types.StringValue(membershipUserUUID), InvitationID: types.StringValue("invite"),
-				DowngradeOnDestroy: types.BoolValue(true),
+				DowngradeOnDestroy: types.BoolValue(!tc.remove),
 			}
 			err := r.remove(context.Background(), &state)
 			api.mu.Lock()
 			defer api.mu.Unlock()
+			if tc.remove {
+				if err == nil || !strings.Contains(err.Error(), "disable_triggers_on_destroy") || api.mutationRequests != 0 {
+					t.Fatalf("missing choice must stop destroy before revocation: err=%v mutations=%d", err, api.mutationRequests)
+				}
+				return
+			}
 			if tc.revokeStatus != 0 {
 				if err == nil || api.invitation["state"] != "pending" || len(api.patches) != 0 || api.deleted != 0 {
 					t.Fatalf("failed revocation must abort destroy without changing membership: err=%v patches=%v deleted=%d", err, api.patches, api.deleted)
@@ -1090,7 +1117,8 @@ func TestOrganizationMembershipAcceptanceRaces(t *testing.T) {
 			state := organizationMembershipResourceModel{
 				ID: types.StringValue("invite"), Email: types.StringValue("jane@example.com"), InvitationID: types.StringValue("invite"),
 				Role: types.StringValue("MEMBER"), SSOMode: types.StringValue("REQUIRED"), SendInvitation: types.BoolValue(true),
-				DowngradeOnDestroy: types.BoolValue(operation == "downgrade"),
+				DowngradeOnDestroy:       types.BoolValue(operation == "downgrade"),
+				DisableTriggersOnDestroy: types.BoolValue(true),
 			}
 			var err error
 			if operation == "update" {
@@ -1189,7 +1217,8 @@ func TestOrganizationMembershipOperationDeadlines(t *testing.T) {
 				}}
 				model := organizationMembershipResourceModel{
 					ID: types.StringValue(membershipUserUUID), UUID: types.StringValue(membershipUserUUID),
-					Email: types.StringValue("jane@example.com"), Role: types.StringValue("ADMIN"), SSOMode: types.StringValue("REQUIRED"),
+					DisableTriggersOnDestroy: types.BoolValue(false),
+					Email:                    types.StringValue("jane@example.com"), Role: types.StringValue("ADMIN"), SSOMode: types.StringValue("REQUIRED"),
 				}
 				if operation == "read" {
 					// Pending refresh reads the invitation and performs a GraphQL lookup.

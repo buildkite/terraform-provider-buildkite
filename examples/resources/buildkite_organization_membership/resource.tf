@@ -15,6 +15,9 @@ resource "buildkite_organization_membership" "new_user" {
   role            = "MEMBER"
   sso_mode        = "REQUIRED"
   send_invitation = true
+
+  # Disable this member's triggers if Terraform removes them from the organization.
+  disable_triggers_on_destroy = true
 }
 
 # Team membership stays separate. This example uses an already-active user.

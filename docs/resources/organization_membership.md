@@ -10,10 +10,13 @@ description: |-
   through SSO without accepting it, then confirms a match with the REST member's email. This avoids
   listing all organization members. Once a user UUID is known, or an invitation supplies accepted_by,
   refresh looks up that member directly through REST without an email lookup.
-  Destroy removes active members by default, including adopted members. Removing a member can
-  lose their team memberships and tokens; re-inviting them does not restore those. Set
-  downgrade_on_destroy = true to retain active members with role MEMBER and unchanged SSO mode.
-  Pending invitations are always revoked on destroy. Apply a change to this flag before removing the resource.
+  Before removing or replacing an active member, including an adopted or imported member, set
+  disable_triggers_on_destroy to true or false and run terraform apply to save the choice in state.
+  Destroy fails without a saved choice. If you already removed the resource block, restore it with
+  its original identity and apply the setting first. Removing a member can lose their team memberships
+  and tokens; re-inviting them does not restore those.
+  Alternatively, apply downgrade_on_destroy = true to retain active members with role MEMBER and unchanged
+  SSO mode. Downgrades and pending invitation revocations do not require a trigger choice.
   Do not let SCIM and Terraform manage the same membership lifecycle. An externally removed member
   remains tracked as pending if its tracked invitation is still pending, so destroy can revoke it;
   otherwise it becomes absent. An expired/revoked invitation also becomes absent when no member exists.
@@ -42,10 +45,14 @@ through SSO without accepting it, then confirms a match with the REST member's e
 listing all organization members. Once a user UUID is known, or an invitation supplies accepted_by,
 refresh looks up that member directly through REST without an email lookup.
 
-Destroy removes active members by default, including adopted members. Removing a member can
-lose their team memberships and tokens; re-inviting them does not restore those. Set
-`downgrade_on_destroy = true` to retain active members with role MEMBER and unchanged SSO mode.
-Pending invitations are always revoked on destroy. Apply a change to this flag before removing the resource.
+Before removing or replacing an active member, including an adopted or imported member, set
+`disable_triggers_on_destroy` to true or false and run `terraform apply` to save the choice in state.
+Destroy fails without a saved choice. If you already removed the resource block, restore it with
+its original identity and apply the setting first. Removing a member can lose their team memberships
+and tokens; re-inviting them does not restore those.
+
+Alternatively, apply `downgrade_on_destroy = true` to retain active members with role MEMBER and unchanged
+SSO mode. Downgrades and pending invitation revocations do not require a trigger choice.
 
 Do not let SCIM and Terraform manage the same membership lifecycle. An externally removed member
 remains tracked as pending if its tracked invitation is still pending, so destroy can revoke it;
@@ -85,6 +92,9 @@ resource "buildkite_organization_membership" "new_user" {
   role            = "MEMBER"
   sso_mode        = "REQUIRED"
   send_invitation = true
+
+  # Disable this member's triggers if Terraform removes them from the organization.
+  disable_triggers_on_destroy = true
 }
 
 # Team membership stays separate. This example uses an already-active user.
@@ -110,6 +120,7 @@ resource "buildkite_team_member" "jane" {
 
 ### Optional
 
+- `disable_triggers_on_destroy` (Boolean) Set to true to disable the member's triggers on removal, or false to leave them unchanged. No default. Apply this setting before removing or replacing the resource.
 - `downgrade_on_destroy` (Boolean) Demote an active member to MEMBER instead of removing them on destroy, leaving SSO mode unchanged. Pending invitations are still revoked. Defaults to false.
 - `email` (String) Email address used to adopt or invite. Adoption by email requires the member's organization notification email, or primary email if no notification email is configured. A match only on another account email fails explicitly; use the organization email or UUID instead. Specify email or uuid. Required to invite an absent user. Retained after adoption even if the user's primary email changes. The first apply after import reconciles an active member's email selector, or a pending invitation's email casing, without replacement. Subsequent changes to a configured email replace the resource.
 - `send_invitation` (Boolean) Allow sending invitations to absent users and replacing pending invitations when role or SSO mode changes. Defaults to false.
