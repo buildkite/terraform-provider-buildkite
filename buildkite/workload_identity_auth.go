@@ -24,7 +24,7 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-const workloadIdentityTokenExpiryBuffer = 15 * time.Second
+const workloadIdentityTokenExpiryBuffer = 60 * time.Second
 
 var errWorkloadTokenLookupExpired = errors.New("workload identity token exchange ran out of time")
 

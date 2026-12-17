@@ -506,7 +506,7 @@ func TestUnitProviderWorkloadIdentityValidation(t *testing.T) {
 func TestWorkloadIdentityRenewalAndShortTTLs(t *testing.T) {
 	clearWorkloadIdentityEnv(t)
 
-	t.Run("job OIDC minting renews with fresh OIDC token and caches short TTLs below 15s", func(t *testing.T) {
+	t.Run("job OIDC minting renews with fresh OIDC token and caches short TTLs below 60s", func(t *testing.T) {
 		var (
 			oidcMints      atomic.Int32
 			mu             sync.Mutex
@@ -669,6 +669,27 @@ func TestWorkloadIdentityRenewalAndShortTTLs(t *testing.T) {
 		zeroSrc.backoff = time.Millisecond
 		if _, err := zeroSrc.Token(t.Context()); err == nil || !strings.Contains(err.Error(), "expires_in") {
 			t.Fatalf("zero expires_in Token() = %v, want invalid expires_in error", err)
+		}
+
+		standardServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"bkwi_standard","expires_in":600}`))
+		}))
+		defer standardServer.Close()
+
+		standardSrc, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, standardServer.URL, "", nil, DefaultTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := time.Now()
+		if _, err := standardSrc.Token(t.Context()); err != nil {
+			t.Fatalf("standard TTL Token() = %v", err)
+		}
+		after := time.Now()
+		wantEarliest := before.Add(540 * time.Second)
+		wantLatest := after.Add(540 * time.Second)
+		if standardSrc.refreshAt.Before(wantEarliest) || standardSrc.refreshAt.After(wantLatest) {
+			t.Errorf("refreshAt = %v, want 60s before 600s expiry (between %v and %v)", standardSrc.refreshAt, wantEarliest, wantLatest)
 		}
 	})
 }
