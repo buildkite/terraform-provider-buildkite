@@ -21,6 +21,7 @@ Destroy archives the registration, preserving history and reserving its name. Cr
 ```terraform
 resource "buildkite_deployable" "api" {
   name = "payments-api"
+  type = "oci_image"
 }
 
 resource "buildkite_release_resource" "api_production" {

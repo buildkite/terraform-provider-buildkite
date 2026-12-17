@@ -1,5 +1,6 @@
 resource "buildkite_deployable" "api" {
   name = "payments-api"
+  type = "oci_image"
 }
 
 # Destroy archives this registration and reserves its name.
