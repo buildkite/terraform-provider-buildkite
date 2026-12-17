@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.54.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.53.0...v1.54.0)
 
 ### Changed
 
