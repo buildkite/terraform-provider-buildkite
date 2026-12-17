@@ -64,7 +64,7 @@ type providerWorkloadIdentityModel struct {
 	ClientID      types.String `tfsdk:"client_id"`
 	OIDCTokenFile types.String `tfsdk:"oidc_token_file"`
 	Scopes        types.Set    `tfsdk:"scopes"`
-	ExpiresIn     types.Int64  `tfsdk:"expires_in"`
+	Lifetime      types.Int64  `tfsdk:"lifetime"`
 }
 
 func (tf *terraformProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
@@ -283,7 +283,7 @@ func (*terraformProvider) Schema(ctx context.Context, req provider.SchemaRequest
 							),
 						},
 					},
-					"expires_in": schema.Int64Attribute{
+					"lifetime": schema.Int64Attribute{
 						Optional:            true,
 						MarkdownDescription: "Requested lifetime of the exchanged API token in seconds (`1` to `3600`), up to the workload identity's `max_token_ttl_seconds`. If not provided, the workload identity's maximum token lifetime is used.",
 						Validators: []validator.Int64{

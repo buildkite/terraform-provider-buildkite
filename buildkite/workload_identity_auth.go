@@ -35,7 +35,7 @@ type workloadIdentityTokenSource struct {
 	oidcTokenFile string
 	scopes        []string
 	scope         string
-	expiresIn     int64
+	lifetime      int64
 	oauthURL      string
 	userAgent     string
 	readTimeout   time.Duration
@@ -106,7 +106,7 @@ func configureWorkloadIdentity(
 		}
 	}
 
-	if wi.ClientID.IsUnknown() || wi.OIDCTokenFile.IsUnknown() || wi.Scopes.IsUnknown() || wi.ExpiresIn.IsUnknown() {
+	if wi.ClientID.IsUnknown() || wi.OIDCTokenFile.IsUnknown() || wi.Scopes.IsUnknown() || wi.Lifetime.IsUnknown() {
 		return unknownWorkloadIdentityTokenFunc
 	}
 
@@ -123,9 +123,9 @@ func configureWorkloadIdentity(
 		}
 	}
 
-	var expiresIn int64
-	if !wi.ExpiresIn.IsNull() {
-		expiresIn = wi.ExpiresIn.ValueInt64()
+	var lifetime int64
+	if !wi.Lifetime.IsNull() {
+		lifetime = wi.Lifetime.ValueInt64()
 	}
 
 	clientID := envClientID
@@ -157,7 +157,7 @@ func configureWorkloadIdentity(
 		strings.TrimSpace(oauthURL),
 		ua,
 		scopes,
-		expiresIn,
+		lifetime,
 		effectiveTimeout(readTimeout),
 	)
 	if err != nil {
@@ -174,7 +174,7 @@ func newWorkloadIdentityTokenSource(
 	oauthURL string,
 	userAgent string,
 	scopes []string,
-	expiresIn int64,
+	lifetime int64,
 	readTimeout time.Duration,
 ) (*workloadIdentityTokenSource, error) {
 	if clientID == "" {
@@ -207,7 +207,7 @@ func newWorkloadIdentityTokenSource(
 		oidcTokenFile: oidcTokenFile,
 		scopes:        sortedScopes,
 		scope:         strings.Join(sortedScopes, " "),
-		expiresIn:     expiresIn,
+		lifetime:      lifetime,
 		oauthURL:      oauthURL,
 		userAgent:     userAgent,
 		readTimeout:   effectiveTimeout(readTimeout),
@@ -299,8 +299,8 @@ func (s *workloadIdentityTokenSource) requestTokenViaAgent(ctx context.Context) 
 	for _, scope := range s.scopes {
 		args = append(args, "--scope", scope)
 	}
-	if s.expiresIn > 0 {
-		args = append(args, "--lifetime", strconv.FormatInt(s.expiresIn, 10))
+	if s.lifetime > 0 {
+		args = append(args, "--lifetime", strconv.FormatInt(s.lifetime, 10))
 	}
 	if strings.TrimSpace(os.Getenv("BUILDKITE_AGENT_JOB_API_SOCKET")) == "" {
 		args = append(args, "--skip-redaction")
@@ -389,8 +389,8 @@ func (s *workloadIdentityTokenSource) exchangeOIDCToken(ctx context.Context, ass
 	if s.scope != "" {
 		form.Set("scope", s.scope)
 	}
-	if s.expiresIn > 0 {
-		form.Set("expires_in", strconv.FormatInt(s.expiresIn, 10))
+	if s.lifetime > 0 {
+		form.Set("expires_in", strconv.FormatInt(s.lifetime, 10))
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.oauthURL, strings.NewReader(form.Encode()))

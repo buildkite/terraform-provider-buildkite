@@ -4,7 +4,7 @@
 
 ### Features
 
-* Add `workload_identity` provider block (`client_id`, `oidc_token_file`, `scopes`, and `expires_in`) and `oauth_url` provider attribute to authenticate with Buildkite workload identity federation and renew short-lived API tokens before they expire. Inside a Buildkite job on `buildkite-agent` 4.23.0 or later, the provider requests tokens automatically via `buildkite-agent api request-token` when `oidc_token_file` is omitted; older agents and external CI runners can pass a pre-minted token via `oidc_token_file`.
+* Add `workload_identity` provider block (`client_id`, `oidc_token_file`, `scopes`, and `lifetime`) and `oauth_url` provider attribute to authenticate with Buildkite workload identity federation and renew short-lived API tokens before they expire. Inside a Buildkite job on `buildkite-agent` 4.23.0 or later, the provider requests tokens automatically via `buildkite-agent api request-token` when `oidc_token_file` is omitted; older agents and external CI runners can pass a pre-minted token via `oidc_token_file`.
 
 ### Fixed
 

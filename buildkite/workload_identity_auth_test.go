@@ -108,9 +108,9 @@ printf '{"access_token":%q,"token_type":"Bearer","expires_in":900,"scope":"read_
 			rest_url     = %q
 			oauth_url    = %q
 			workload_identity {
-				client_id  = %q
-				scopes     = ["write_pipelines", "read_pipelines"]
-				expires_in = 900
+				client_id = %q
+				scopes    = ["write_pipelines", "read_pipelines"]
+				lifetime  = 900
 			}
 		}
 
@@ -189,7 +189,7 @@ func TestUnitProviderWorkloadIdentityFileAndEnvConfig(t *testing.T) {
 	}))
 	defer server.Close()
 
-	t.Run("configured in HCL with file:// prefix, scopes, and expires_in without buildkite-agent", func(t *testing.T) {
+	t.Run("configured in HCL with file:// prefix, scopes, and lifetime without buildkite-agent", func(t *testing.T) {
 		config := fmt.Sprintf(`
 			provider "buildkite" {
 				organization = "acme"
@@ -200,7 +200,7 @@ func TestUnitProviderWorkloadIdentityFileAndEnvConfig(t *testing.T) {
 					client_id       = "bkwi_hcl"
 					oidc_token_file = %q
 					scopes          = ["write_pipelines", "read_pipelines"]
-					expires_in      = 600
+					lifetime        = 600
 				}
 			}
 
@@ -341,7 +341,7 @@ func TestUnitProviderWorkloadIdentityValidation(t *testing.T) {
 						workload_identity {
 							client_id       = "bkwi_client"
 							oidc_token_file = "/tmp/oidc.jwt"
-							expires_in      = 3601
+							lifetime        = 3601
 						}
 					}
 					data "buildkite_organization" "current" {}
