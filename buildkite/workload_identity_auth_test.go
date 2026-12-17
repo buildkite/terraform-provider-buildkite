@@ -2,7 +2,6 @@ package buildkite
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -35,84 +34,45 @@ func clearWorkloadIdentityEnv(t *testing.T) {
 	unsetWorkloadIdentityVar(t, "BUILDKITE_OIDC_TOKEN_FILE")
 	unsetWorkloadIdentityVar(t, "BUILDKITE_OAUTH_URL")
 	unsetWorkloadIdentityVar(t, "BUILDKITE_JOB_ID")
-	unsetWorkloadIdentityVar(t, "BUILDKITE_AGENT_ENDPOINT")
-	unsetWorkloadIdentityVar(t, "BUILDKITE_AGENT_ACCESS_TOKEN")
-	unsetWorkloadIdentityVar(t, "BUILDKITE_ORGANIZATION_ID")
+	unsetWorkloadIdentityVar(t, "BUILDKITE_AGENT_JOB_API_SOCKET")
+	unsetWorkloadIdentityVar(t, "BUILDKITE_AGENT_JOB_API_TOKEN")
 }
 
-func TestDefaultOIDCAudience(t *testing.T) {
-	t.Parallel()
-
-	const orgID = "01900000-1111-2222-3333-444444444444"
-	if got, want := defaultOIDCAudience("https://buildkite.com/oauth/token", orgID), "https://api.buildkite.com/v2/organizations/"+orgID; got != want {
-		t.Errorf("prod audience = %q, want %q", got, want)
+func installFakeBuildkiteAgent(t *testing.T, scriptBody string) string {
+	t.Helper()
+	binDir := t.TempDir()
+	agentPath := filepath.Join(binDir, "buildkite-agent")
+	content := "#!/usr/bin/env bash\nset -euo pipefail\n" + scriptBody + "\n"
+	if err := os.WriteFile(agentPath, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if got, want := defaultOIDCAudience("http://buildkite.localhost:3000/oauth/token", orgID), "http://api.buildkite.localhost:3000/v2/organizations/"+orgID; got != want {
-		t.Errorf("dev audience = %q, want %q", got, want)
-	}
-	if got, want := defaultOIDCAudience("https://staging.buildkite.com/oauth/token", orgID), "https://api.staging.buildkite.com/v2/organizations/"+orgID; got != want {
-		t.Errorf("staging audience = %q, want %q", got, want)
-	}
-	if got, want := defaultOIDCAudience("https://api.buildkite.com/oauth/token", orgID), "https://api.buildkite.com/v2/organizations/"+orgID; got != want {
-		t.Errorf("api-prefixed audience = %q, want %q", got, want)
-	}
-	if got, want := defaultOIDCAudience("http://127.0.0.1:45678/oauth/token", orgID), "https://api.buildkite.com/v2/organizations/"+orgID; got != want {
-		t.Errorf("loopback IP audience = %q, want %q", got, want)
-	}
-	if got, want := defaultOIDCAudience("http://localhost:3000/oauth/token", orgID), "https://api.buildkite.com/v2/organizations/"+orgID; got != want {
-		t.Errorf("localhost audience = %q, want %q", got, want)
-	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return agentPath
 }
 
-func TestUnitProviderWorkloadIdentityJobOIDCFlow(t *testing.T) {
+func TestUnitProviderWorkloadIdentityAgentCLIFlow(t *testing.T) {
 	clearWorkloadIdentityEnv(t)
 
 	const (
-		orgID            = "01900000-1111-2222-3333-444444444444"
-		jobID            = "01900000-5555-6666-7777-888888888888"
-		agentAccessToken = "bkaa_agent_secret_token"
-		clientID         = "bkwi_client_123"
-		mintedJWT        = "header.payload.signature"
-		exchangedToken   = "bkwi_exchanged_api_token"
+		orgID          = "01900000-1111-2222-3333-444444444444"
+		clientID       = "bkwi_client_123"
+		exchangedToken = "bkwi_exchanged_via_agent_cli"
 	)
 
-	var (
-		oidcCalls    atomic.Int32
-		oauthCalls   atomic.Int32
-		graphqlCalls atomic.Int32
-		restCalls    atomic.Int32
-		gotOIDCAuth  string
-		gotOIDCBody  map[string]any
-		gotOAuthForm url.Values
-	)
+	argsFile := filepath.Join(t.TempDir(), "agent-args.txt")
+	countFile := filepath.Join(t.TempDir(), "agent-count.txt")
+	installFakeBuildkiteAgent(t, fmt.Sprintf(`
+printf '%%s\n' "$@" > %q
+count=0
+if [ -f %q ]; then count=$(cat %q); fi
+count=$((count + 1))
+echo "$count" > %q
+printf '{"access_token":%q,"token_type":"Bearer","expires_in":900,"scope":"read_pipelines write_pipelines"}\n'
+`, argsFile, countFile, countFile, countFile, exchangedToken))
 
+	var graphqlCalls, restCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/agent/v3/jobs/" + jobID + "/oidc/tokens":
-			oidcCalls.Add(1)
-			gotOIDCAuth = r.Header.Get("Authorization")
-			if err := json.NewDecoder(r.Body).Decode(&gotOIDCBody); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"token":%q}`, mintedJWT)
-
-		case "/oauth/token":
-			oauthCalls.Add(1)
-			if r.Header.Get("Authorization") != "" {
-				http.Error(w, "unexpected Authorization header", http.StatusBadRequest)
-				return
-			}
-			if r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
-				http.Error(w, "unexpected Content-Type", http.StatusBadRequest)
-				return
-			}
-			body, _ := io.ReadAll(r.Body)
-			gotOAuthForm, _ = url.ParseQuery(string(body))
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":1200}`, exchangedToken)
-
 		case "/graphql":
 			graphqlCalls.Add(1)
 			if r.Header.Get("Authorization") != "Bearer "+exchangedToken {
@@ -137,11 +97,10 @@ func TestUnitProviderWorkloadIdentityJobOIDCFlow(t *testing.T) {
 	}))
 	defer server.Close()
 
-	t.Setenv("BUILDKITE_JOB_ID", jobID)
-	t.Setenv("BUILDKITE_AGENT_ENDPOINT", server.URL+"/agent/v3/")
-	t.Setenv("BUILDKITE_AGENT_ACCESS_TOKEN", agentAccessToken)
-	t.Setenv("BUILDKITE_ORGANIZATION_ID", orgID)
+	t.Setenv("BUILDKITE_JOB_ID", "01900000-5555-6666-7777-888888888888")
+	t.Setenv("BUILDKITE_AGENT_JOB_API_SOCKET", "/tmp/job-api.sock")
 
+	oauthEndpoint := server.URL + "/oauth/token"
 	config := fmt.Sprintf(`
 		provider "buildkite" {
 			organization = "acme-inc"
@@ -149,12 +108,14 @@ func TestUnitProviderWorkloadIdentityJobOIDCFlow(t *testing.T) {
 			rest_url     = %q
 			oauth_url    = %q
 			workload_identity {
-				client_id = %q
+				client_id  = %q
+				scopes     = ["write_pipelines", "read_pipelines"]
+				expires_in = 900
 			}
 		}
 
 		data "buildkite_organization" "current" {}
-	`, server.URL+"/graphql", server.URL, server.URL+"/oauth/token", clientID)
+	`, server.URL+"/graphql", server.URL, oauthEndpoint, clientID)
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: protoV6ProviderFactories(),
@@ -170,35 +131,17 @@ func TestUnitProviderWorkloadIdentityJobOIDCFlow(t *testing.T) {
 		},
 	})
 
-	if gotOIDCAuth != "Token "+agentAccessToken {
-		t.Errorf("Agent OIDC Authorization = %q, want %q", gotOIDCAuth, "Token "+agentAccessToken)
+	rawArgs, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("read agent args: %v", err)
 	}
-	if got := gotOIDCBody["audience"]; got != "https://api.buildkite.com/v2/organizations/"+orgID {
-		t.Errorf("OIDC audience = %v, want %q", got, "https://api.buildkite.com/v2/organizations/"+orgID)
-	}
-	if got := gotOIDCBody["lifetime"]; got != float64(3600) {
-		t.Errorf("OIDC lifetime = %v, want 3600", got)
-	}
-	if got := gotOAuthForm.Get("grant_type"); got != "client_credentials" {
-		t.Errorf("grant_type = %q, want client_credentials", got)
-	}
-	if got := gotOAuthForm.Get("client_id"); got != clientID {
-		t.Errorf("client_id = %q, want %q", got, clientID)
-	}
-	if got := gotOAuthForm.Get("client_assertion_type"); got != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" {
-		t.Errorf("client_assertion_type = %q, want jwt-bearer", got)
-	}
-	if got := gotOAuthForm.Get("client_assertion"); got != mintedJWT {
-		t.Errorf("client_assertion = %q, want %q", got, mintedJWT)
-	}
-	if gotOAuthForm.Has("scope") {
-		t.Errorf("scope = %q, want omitted when unset", gotOAuthForm.Get("scope"))
+	gotArgs := strings.Join(strings.Split(strings.TrimSpace(string(rawArgs)), "\n"), " ")
+	wantArgs := fmt.Sprintf("api request-token --format json --client-id %s --oauth-endpoint %s --scope read_pipelines --scope write_pipelines --lifetime 900", clientID, oauthEndpoint)
+	if gotArgs != wantArgs {
+		t.Errorf("agent CLI args = %q, want %q", gotArgs, wantArgs)
 	}
 	if graphqlCalls.Load() == 0 || restCalls.Load() == 0 {
 		t.Errorf("API calls = (%d graphql, %d rest), want both > 0", graphqlCalls.Load(), restCalls.Load())
-	}
-	if oidcCalls.Load() != oauthCalls.Load() {
-		t.Errorf("oidcCalls = %d, oauthCalls = %d, want 1:1 cached exchange", oidcCalls.Load(), oauthCalls.Load())
 	}
 }
 
@@ -214,10 +157,18 @@ func TestUnitProviderWorkloadIdentityFileAndEnvConfig(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/oauth/token":
+			if r.Header.Get("Authorization") != "" {
+				http.Error(w, "unexpected Authorization header", http.StatusBadRequest)
+				return
+			}
+			if r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
+				http.Error(w, "unexpected Content-Type", http.StatusBadRequest)
+				return
+			}
 			body, _ := io.ReadAll(r.Body)
 			gotForm, _ = url.ParseQuery(string(body))
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"access_token":"bkwi_from_file","token_type":"Bearer","expires_in":1200}`))
+			_, _ = w.Write([]byte(`{"access_token":"bkwi_from_file","token_type":"Bearer","expires_in":600}`))
 		case "/graphql":
 			if r.Header.Get("Authorization") != "Bearer bkwi_from_file" {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -238,7 +189,7 @@ func TestUnitProviderWorkloadIdentityFileAndEnvConfig(t *testing.T) {
 	}))
 	defer server.Close()
 
-	t.Run("configured in HCL with scopes", func(t *testing.T) {
+	t.Run("configured in HCL with file:// prefix, scopes, and expires_in without buildkite-agent", func(t *testing.T) {
 		config := fmt.Sprintf(`
 			provider "buildkite" {
 				organization = "acme"
@@ -249,11 +200,12 @@ func TestUnitProviderWorkloadIdentityFileAndEnvConfig(t *testing.T) {
 					client_id       = "bkwi_hcl"
 					oidc_token_file = %q
 					scopes          = ["write_pipelines", "read_pipelines"]
+					expires_in      = 600
 				}
 			}
 
 			data "buildkite_organization" "current" {}
-		`, server.URL+"/graphql", server.URL, server.URL+"/oauth/token", tokenFile)
+		`, server.URL+"/graphql", server.URL, server.URL+"/oauth/token", "file://"+tokenFile)
 
 		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: protoV6ProviderFactories(),
@@ -265,11 +217,20 @@ func TestUnitProviderWorkloadIdentityFileAndEnvConfig(t *testing.T) {
 			},
 		})
 
+		if got := gotForm.Get("grant_type"); got != "client_credentials" {
+			t.Errorf("grant_type = %q, want client_credentials", got)
+		}
+		if got := gotForm.Get("client_assertion_type"); got != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" {
+			t.Errorf("client_assertion_type = %q, want jwt-bearer", got)
+		}
 		if got := gotForm.Get("client_assertion"); got != "file-jwt-token" {
 			t.Errorf("client_assertion = %q, want file-jwt-token", got)
 		}
 		if got := gotForm.Get("scope"); got != "read_pipelines write_pipelines" {
 			t.Errorf("scope = %q, want %q", got, "read_pipelines write_pipelines")
+		}
+		if got := gotForm.Get("expires_in"); got != "600" {
+			t.Errorf("expires_in = %q, want 600", got)
 		}
 	})
 
@@ -298,6 +259,9 @@ func TestUnitProviderWorkloadIdentityFileAndEnvConfig(t *testing.T) {
 
 		if got := gotForm.Get("client_id"); got != "bkwi_env" {
 			t.Errorf("client_id = %q, want bkwi_env", got)
+		}
+		if gotForm.Has("expires_in") {
+			t.Errorf("expires_in = %q, want omitted when unset", gotForm.Get("expires_in"))
 		}
 	})
 }
@@ -369,6 +333,20 @@ func TestUnitProviderWorkloadIdentityValidation(t *testing.T) {
 					data "buildkite_organization" "current" {}
 				`,
 				ExpectError: regexp.MustCompile(`leading\s+or\s+trailing\s+whitespace`),
+			},
+			{
+				Config: `
+					provider "buildkite" {
+						organization = "acme"
+						workload_identity {
+							client_id       = "bkwi_client"
+							oidc_token_file = "/tmp/oidc.jwt"
+							expires_in      = 3601
+						}
+					}
+					data "buildkite_organization" "current" {}
+				`,
+				ExpectError: regexp.MustCompile(`between 1 and 3600`),
 			},
 			{
 				Config: `
@@ -457,27 +435,28 @@ func TestUnitProviderWorkloadIdentityValidation(t *testing.T) {
 		})
 	})
 
-	t.Run("inside Buildkite job missing BUILDKITE_ORGANIZATION_ID fails", func(t *testing.T) {
+	t.Run("inside Buildkite job missing buildkite-agent on PATH fails", func(t *testing.T) {
 		t.Setenv("BUILDKITE_JOB_ID", "job-1")
-		t.Setenv("BUILDKITE_AGENT_ENDPOINT", "https://agent.buildkite.com/v3")
-		t.Setenv("BUILDKITE_AGENT_ACCESS_TOKEN", "bkaa_tok")
-		resource.UnitTest(t, resource.TestCase{
-			ProtoV6ProviderFactories: protoV6ProviderFactories(),
-			Steps: []resource.TestStep{
-				{
-					Config: `
-						provider "buildkite" {
-							organization = "acme"
-							workload_identity {
-								client_id = "bkwi_client"
-							}
-						}
-						data "buildkite_organization" "current" {}
-					`,
-					ExpectError: regexp.MustCompile(`BUILDKITE_ORGANIZATION_ID must be set`),
-				},
-			},
-		})
+		t.Setenv("PATH", t.TempDir())
+		if _, err := newWorkloadIdentityTokenSource("bkwi_client", "", defaultOAuthEndpoint, "", nil, 0, DefaultTimeout); err == nil || !strings.Contains(err.Error(), "buildkite-agent executable not found") {
+			t.Fatalf("missing buildkite-agent error = %v, want executable not found error", err)
+		}
+	})
+
+	t.Run("older buildkite-agent without api request-token directs user to v4.23.0+ or oidc_token_file", func(t *testing.T) {
+		t.Setenv("BUILDKITE_JOB_ID", "job-1")
+		installFakeBuildkiteAgent(t, `
+echo 'buildkite-agent: unknown subcommand "api"' >&2
+exit 1
+`)
+		src, err := newWorkloadIdentityTokenSource("bkwi_client", "", defaultOAuthEndpoint, "", nil, 0, DefaultTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = src.Token(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "v4.23.0") || !strings.Contains(err.Error(), "oidc_token_file") {
+			t.Fatalf("older agent Token() = %v, want v4.23.0 / oidc_token_file message", err)
+		}
 	})
 
 	t.Run("explicitly empty BUILDKITE_OAUTH_URL fails rather than defaulting to production", func(t *testing.T) {
@@ -506,78 +485,38 @@ func TestUnitProviderWorkloadIdentityValidation(t *testing.T) {
 func TestWorkloadIdentityRenewalAndShortTTLs(t *testing.T) {
 	clearWorkloadIdentityEnv(t)
 
-	t.Run("job OIDC minting renews with fresh OIDC token and caches short TTLs below 60s", func(t *testing.T) {
-		var (
-			oidcMints      atomic.Int32
-			mu             sync.Mutex
-			seenAssertions = map[string]bool{}
-			oauthExchanges int
-			activeToken    string
-		)
+	t.Run("buildkite-agent CLI renews across REST and GraphQL and passes --skip-redaction when socket unset", func(t *testing.T) {
+		t.Setenv("BUILDKITE_JOB_ID", "job-1")
 
+		countFile := filepath.Join(t.TempDir(), "count.txt")
+		argsFile := filepath.Join(t.TempDir(), "args.txt")
+		installFakeBuildkiteAgent(t, fmt.Sprintf(`
+printf '%%s ' "$@" > %q
+count=0
+if [ -f %q ]; then count=$(cat %q); fi
+count=$((count + 1))
+echo "$count" > %q
+printf '{"access_token":"bkwi_agent_%%d","token_type":"Bearer","expires_in":1}\n' "$count"
+`, argsFile, countFile, countFile, countFile))
+
+		var activeCount atomic.Int32
+		activeCount.Store(1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/jobs/job-1/oidc/tokens":
-				n := oidcMints.Add(1)
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprintf(w, `{"token":"jwt-jti-%d"}`, n)
-
-			case "/oauth/token":
-				body, _ := io.ReadAll(r.Body)
-				form, _ := url.ParseQuery(string(body))
-				assertion := form.Get("client_assertion")
-
-				mu.Lock()
-				if seenAssertions[assertion] {
-					mu.Unlock()
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusUnauthorized)
-					_, _ = w.Write([]byte(`{"error":"invalid_client","error_description":"jti already consumed"}`))
-					return
-				}
-				seenAssertions[assertion] = true
-				oauthExchanges++
-				tok := fmt.Sprintf("bkwi_token_%d", oauthExchanges)
-				activeToken = tok
-				mu.Unlock()
-
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":1}`, tok)
-
-			case "/v2/test":
-				mu.Lock()
-				wantAuth := "Bearer " + activeToken
-				mu.Unlock()
-				if r.Header.Get("Authorization") != wantAuth {
-					http.Error(w, "stale or missing token", http.StatusUnauthorized)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"ok":true}`))
-
-			case "/graphql":
-				mu.Lock()
-				wantAuth := "Bearer " + activeToken
-				mu.Unlock()
-				if r.Header.Get("Authorization") != wantAuth {
-					http.Error(w, "stale or missing token", http.StatusUnauthorized)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org-1"}}}`))
-
-			default:
-				http.NotFound(w, r)
+			wantAuth := fmt.Sprintf("Bearer bkwi_agent_%d", activeCount.Load())
+			if r.Header.Get("Authorization") != wantAuth {
+				http.Error(w, "stale or missing token: "+r.Header.Get("Authorization"), http.StatusUnauthorized)
+				return
 			}
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/graphql" {
+				_, _ = w.Write([]byte(`{"data":{"organization":{"id":"org-1"}}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true}`))
 		}))
 		defer server.Close()
 
-		t.Setenv("BUILDKITE_JOB_ID", "job-1")
-		t.Setenv("BUILDKITE_AGENT_ENDPOINT", server.URL)
-		t.Setenv("BUILDKITE_AGENT_ACCESS_TOKEN", "bkaa_tok")
-		t.Setenv("BUILDKITE_ORGANIZATION_ID", "org-uuid")
-
-		src, err := newWorkloadIdentityTokenSource("bkwi_client", "", server.URL+"/oauth/token", "", nil, DefaultTimeout)
+		src, err := newWorkloadIdentityTokenSource("bkwi_client", "", server.URL+"/oauth/token", "", nil, 0, DefaultTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -600,11 +539,13 @@ func TestWorkloadIdentityRenewalAndShortTTLs(t *testing.T) {
 		if err := client.graphql.Query(t.Context(), &gqlQuery, map[string]any{"slug": "acme"}); err != nil {
 			t.Fatalf("first GraphQL call failed: %v", err)
 		}
-		if got := oidcMints.Load(); got != 1 {
-			t.Fatalf("oidcMints within short TTL window = %d, want 1", got)
+		rawArgs, _ := os.ReadFile(argsFile)
+		if !strings.Contains(string(rawArgs), "--skip-redaction") {
+			t.Errorf("args without socket = %q, want --skip-redaction", string(rawArgs))
 		}
 
 		time.Sleep(600 * time.Millisecond)
+		activeCount.Store(2)
 
 		if err := client.makeRequest(t.Context(), http.MethodGet, "/v2/test", nil, &restResp); err != nil {
 			t.Fatalf("renewed REST call failed: %v", err)
@@ -612,12 +553,9 @@ func TestWorkloadIdentityRenewalAndShortTTLs(t *testing.T) {
 		if err := client.graphql.Query(t.Context(), &gqlQuery, map[string]any{"slug": "acme"}); err != nil {
 			t.Fatalf("renewed GraphQL call failed: %v", err)
 		}
-		if got := oidcMints.Load(); got != 2 {
-			t.Fatalf("oidcMints after renewal = %d, want 2", got)
-		}
 	})
 
-	t.Run("oidc_token_file re-read on renewal and zero expires_in rejected", func(t *testing.T) {
+	t.Run("oidc_token_file re-read on renewal, 60s buffer applied, and zero expires_in rejected", func(t *testing.T) {
 		tokenFile := filepath.Join(t.TempDir(), "oidc.jwt")
 		if err := os.WriteFile(tokenFile, []byte("file-jti-1\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -633,7 +571,7 @@ func TestWorkloadIdentityRenewalAndShortTTLs(t *testing.T) {
 		}))
 		defer server.Close()
 
-		src, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, server.URL, "", nil, DefaultTimeout)
+		src, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, server.URL, "", nil, 0, DefaultTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -662,7 +600,7 @@ func TestWorkloadIdentityRenewalAndShortTTLs(t *testing.T) {
 		}))
 		defer zeroServer.Close()
 
-		zeroSrc, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, zeroServer.URL, "", nil, DefaultTimeout)
+		zeroSrc, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, zeroServer.URL, "", nil, 0, DefaultTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -677,7 +615,7 @@ func TestWorkloadIdentityRenewalAndShortTTLs(t *testing.T) {
 		}))
 		defer standardServer.Close()
 
-		standardSrc, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, standardServer.URL, "", nil, DefaultTimeout)
+		standardSrc, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, standardServer.URL, "", nil, 0, DefaultTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -718,7 +656,7 @@ func TestWorkloadIdentityConcurrencyAndContextDeadlines(t *testing.T) {
 		}))
 		defer server.Close()
 
-		src, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, server.URL, "", nil, DefaultTimeout)
+		src, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, server.URL, "", nil, 0, DefaultTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -761,7 +699,7 @@ func TestWorkloadIdentityConcurrencyAndContextDeadlines(t *testing.T) {
 		}))
 		defer server.Close()
 
-		src, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, server.URL, "", nil, DefaultTimeout)
+		src, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, server.URL, "", nil, 0, DefaultTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -793,59 +731,52 @@ func TestWorkloadIdentityConcurrencyAndContextDeadlines(t *testing.T) {
 func TestWorkloadIdentityRetryRefusalsAndRedirects(t *testing.T) {
 	clearWorkloadIdentityEnv(t)
 
-	t.Run("transient 429 and per-attempt HTTP timeouts retry with newly minted OIDC tokens", func(t *testing.T) {
+	t.Run("transient 429 and per-attempt HTTP timeouts re-read oidc_token_file on each retry", func(t *testing.T) {
+		tokenFile := filepath.Join(t.TempDir(), "rotating.jwt")
+		if err := os.WriteFile(tokenFile, []byte("jti-1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
 		var (
-			oidcCalls      atomic.Int32
 			oauthCalls     atomic.Int32
 			mu             sync.Mutex
 			seenAssertions = map[string]bool{}
 		)
 
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/jobs/job-1/oidc/tokens":
-				n := oidcCalls.Add(1)
+			body, _ := io.ReadAll(r.Body)
+			form, _ := url.ParseQuery(string(body))
+			assertion := form.Get("client_assertion")
+			mu.Lock()
+			reused := seenAssertions[assertion]
+			seenAssertions[assertion] = true
+			mu.Unlock()
+			if reused {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"invalid_client","error_description":"jti already consumed"}`))
+				return
+			}
+
+			call := oauthCalls.Add(1)
+			_ = os.WriteFile(tokenFile, fmt.Appendf(nil, "jti-%d\n", call+1), 0o600)
+			switch call {
+			case 1:
+				time.Sleep(80 * time.Millisecond)
+				return
+			case 2:
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprintf(w, `{"token":"retry-jti-%d"}`, n)
-
-			case "/oauth/token":
-				body, _ := io.ReadAll(r.Body)
-				form, _ := url.ParseQuery(string(body))
-				assertion := form.Get("client_assertion")
-				mu.Lock()
-				reused := seenAssertions[assertion]
-				seenAssertions[assertion] = true
-				mu.Unlock()
-				if reused {
-					w.WriteHeader(http.StatusUnauthorized)
-					_, _ = w.Write([]byte(`{"error":"invalid_client","error_description":"jti already consumed"}`))
-					return
-				}
-
-				switch oauthCalls.Add(1) {
-				case 1:
-					time.Sleep(80 * time.Millisecond)
-					return
-				case 2:
-					w.Header().Set("Content-Type", "application/json")
-					w.Header().Set("RateLimit-WorkloadIdentityTokenExchange-Reset", "0")
-					w.WriteHeader(http.StatusTooManyRequests)
-					_, _ = w.Write([]byte(`{"error":"rate_limit_exceeded","error_description":"slow down"}`))
-					return
-				default:
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(`{"access_token":"bkwi_recovered","expires_in":600}`))
-				}
+				w.Header().Set("RateLimit-WorkloadIdentityTokenExchange-Reset", "0")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":"rate_limit_exceeded","error_description":"slow down"}`))
+				return
+			default:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"access_token":"bkwi_recovered","expires_in":600}`))
 			}
 		}))
 		defer server.Close()
 
-		t.Setenv("BUILDKITE_JOB_ID", "job-1")
-		t.Setenv("BUILDKITE_AGENT_ENDPOINT", server.URL)
-		t.Setenv("BUILDKITE_AGENT_ACCESS_TOKEN", "bkaa_tok")
-		t.Setenv("BUILDKITE_ORGANIZATION_ID", "org-uuid")
-
-		src, err := newWorkloadIdentityTokenSource("bkwi_client", "", server.URL+"/oauth/token", "", nil, 5*time.Second)
+		src, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, server.URL+"/oauth/token", "", nil, 0, 5*time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -859,8 +790,8 @@ func TestWorkloadIdentityRetryRefusalsAndRedirects(t *testing.T) {
 		if tok != "bkwi_recovered" {
 			t.Errorf("token = %q, want bkwi_recovered", tok)
 		}
-		if oidcCalls.Load() != 3 || oauthCalls.Load() != 3 {
-			t.Errorf("calls = (%d oidc, %d oauth), want (3, 3)", oidcCalls.Load(), oauthCalls.Load())
+		if oauthCalls.Load() != 3 {
+			t.Errorf("oauthCalls = %d, want 3", oauthCalls.Load())
 		}
 	})
 
@@ -927,7 +858,7 @@ func TestWorkloadIdentityRetryRefusalsAndRedirects(t *testing.T) {
 		}))
 		defer oauthRedirectServer.Close()
 
-		redirectSrc, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, oauthRedirectServer.URL+"/oauth/token", "", nil, DefaultTimeout)
+		redirectSrc, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, oauthRedirectServer.URL+"/oauth/token", "", nil, 0, DefaultTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -952,7 +883,7 @@ func TestWorkloadIdentityRetryRefusalsAndRedirects(t *testing.T) {
 		}))
 		defer apiServer.Close()
 
-		apiSrc, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, apiServer.URL+"/oauth/token", "", nil, DefaultTimeout)
+		apiSrc, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, apiServer.URL+"/oauth/token", "", nil, 0, DefaultTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -972,7 +903,7 @@ func TestWorkloadIdentityRetryRefusalsAndRedirects(t *testing.T) {
 		}
 	})
 
-	t.Run("OAuth and Agent refusals fail without retrying and never leak tokens or drop state", func(t *testing.T) {
+	t.Run("OAuth and CLI refusals fail without retrying and never leak tokens or drop state", func(t *testing.T) {
 		tokenFile := filepath.Join(t.TempDir(), "oidc.jwt")
 		if err := os.WriteFile(tokenFile, []byte("static-jwt\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -987,7 +918,7 @@ func TestWorkloadIdentityRetryRefusalsAndRedirects(t *testing.T) {
 		}))
 		defer server.Close()
 
-		src, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, server.URL+"/oauth/token", "", nil, DefaultTimeout)
+		src, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, server.URL+"/oauth/token", "", nil, 0, DefaultTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1027,31 +958,25 @@ func TestWorkloadIdentityRetryRefusalsAndRedirects(t *testing.T) {
 			t.Errorf("isResourceNotFoundError(gqlErr) = true, want false: %v", gqlErr)
 		}
 
-		var oidcCalls atomic.Int32
-		agentRefusal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			oidcCalls.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"message":"OIDC audience is not allowed","token":"secret-jwt-value"}`))
-		}))
-		defer agentRefusal.Close()
-
 		t.Setenv("BUILDKITE_JOB_ID", "job-1")
-		t.Setenv("BUILDKITE_AGENT_ENDPOINT", agentRefusal.URL)
-		t.Setenv("BUILDKITE_AGENT_ACCESS_TOKEN", "bkaa_tok")
-		t.Setenv("BUILDKITE_ORGANIZATION_ID", "org-uuid")
+		cliCallsFile := filepath.Join(t.TempDir(), "cli-calls.txt")
+		installFakeBuildkiteAgent(t, fmt.Sprintf(`
+echo x >> %q
+echo 'Fatal error: Client assertion audience does not match' >&2
+exit 77
+`, cliCallsFile))
 
-		agentSrc, err := newWorkloadIdentityTokenSource("bkwi_client", "", agentRefusal.URL+"/oauth/token", "", nil, DefaultTimeout)
+		cliSrc, err := newWorkloadIdentityTokenSource("bkwi_client", "", server.URL+"/oauth/token", "", nil, 0, DefaultTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}
-		agentSrc.backoff = time.Millisecond
-		_, err = agentSrc.Token(t.Context())
-		if err == nil || oidcCalls.Load() != 1 {
-			t.Fatalf("Agent refusal = (%v, %d calls), want 1 unretried error", err, oidcCalls.Load())
+		_, err = cliSrc.Token(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "Client assertion audience does not match") {
+			t.Fatalf("CLI refusal = %v, want error containing refusal message", err)
 		}
-		if !strings.Contains(err.Error(), "OIDC audience is not allowed") || strings.Contains(err.Error(), "secret-jwt-value") {
-			t.Errorf("unexpected Agent refusal formatting: %q", err)
+		cliCalls, _ := os.ReadFile(cliCallsFile)
+		if strings.Count(string(cliCalls), "x") != 1 {
+			t.Errorf("CLI invoked %d times on exit 77, want 1", strings.Count(string(cliCalls), "x"))
 		}
 
 		malformedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1061,7 +986,7 @@ func TestWorkloadIdentityRetryRefusalsAndRedirects(t *testing.T) {
 		}))
 		defer malformedServer.Close()
 
-		malformedSrc, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, malformedServer.URL+"/oauth/token", "", nil, DefaultTimeout)
+		malformedSrc, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, malformedServer.URL+"/oauth/token", "", nil, 0, DefaultTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1074,7 +999,7 @@ func TestWorkloadIdentityRetryRefusalsAndRedirects(t *testing.T) {
 		if err := os.WriteFile(emptyFile, []byte("   \n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		emptySrc, err := newWorkloadIdentityTokenSource("bkwi_client", emptyFile, malformedServer.URL+"/oauth/token", "", nil, DefaultTimeout)
+		emptySrc, err := newWorkloadIdentityTokenSource("bkwi_client", emptyFile, malformedServer.URL+"/oauth/token", "", nil, 0, DefaultTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}

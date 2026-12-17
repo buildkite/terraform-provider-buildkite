@@ -8,10 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,17 +29,17 @@ const workloadIdentityTokenExpiryBuffer = 60 * time.Second
 var errWorkloadTokenLookupExpired = errors.New("workload identity token exchange ran out of time")
 
 type workloadIdentityTokenSource struct {
-	httpClient       *http.Client
-	clientID         string
-	oidcTokenFile    string
-	oidcURL          string
-	agentAccessToken string
-	audience         string
-	scope            string
-	oauthURL         string
-	userAgent        string
-	readTimeout      time.Duration
-	backoff          time.Duration
+	httpClient    *http.Client
+	agentBin      string
+	clientID      string
+	oidcTokenFile string
+	scopes        []string
+	scope         string
+	expiresIn     int64
+	oauthURL      string
+	userAgent     string
+	readTimeout   time.Duration
+	backoff       time.Duration
 
 	mu          sync.Mutex
 	accessToken string
@@ -106,7 +106,7 @@ func configureWorkloadIdentity(
 		}
 	}
 
-	if wi.ClientID.IsUnknown() || wi.OIDCTokenFile.IsUnknown() || wi.Scopes.IsUnknown() {
+	if wi.ClientID.IsUnknown() || wi.OIDCTokenFile.IsUnknown() || wi.Scopes.IsUnknown() || wi.ExpiresIn.IsUnknown() {
 		return unknownWorkloadIdentityTokenFunc
 	}
 
@@ -121,6 +121,11 @@ func configureWorkloadIdentity(
 		if diags.HasError() {
 			return nil
 		}
+	}
+
+	var expiresIn int64
+	if !wi.ExpiresIn.IsNull() {
+		expiresIn = wi.ExpiresIn.ValueInt64()
 	}
 
 	clientID := envClientID
@@ -152,6 +157,7 @@ func configureWorkloadIdentity(
 		strings.TrimSpace(oauthURL),
 		ua,
 		scopes,
+		expiresIn,
 		effectiveTimeout(readTimeout),
 	)
 	if err != nil {
@@ -168,6 +174,7 @@ func newWorkloadIdentityTokenSource(
 	oauthURL string,
 	userAgent string,
 	scopes []string,
+	expiresIn int64,
 	readTimeout time.Duration,
 ) (*workloadIdentityTokenSource, error) {
 	if clientID == "" {
@@ -179,31 +186,15 @@ func newWorkloadIdentityTokenSource(
 		return nil, fmt.Errorf("invalid oauth_url %q: must be an http or https URL", oauthURL)
 	}
 
-	var oidcURL, agentAccessToken, audience string
+	var agentBin string
 	if oidcTokenFile == "" {
-		jobID := strings.TrimSpace(os.Getenv("BUILDKITE_JOB_ID"))
-		if jobID == "" {
+		if strings.TrimSpace(os.Getenv("BUILDKITE_JOB_ID")) == "" {
 			return nil, errors.New("workload_identity requires oidc_token_file (or BUILDKITE_OIDC_TOKEN_FILE) when not running inside a Buildkite job (BUILDKITE_JOB_ID is not set)")
 		}
-		agentEndpoint := strings.TrimSpace(os.Getenv("BUILDKITE_AGENT_ENDPOINT"))
-		if agentEndpoint == "" {
-			return nil, errors.New("BUILDKITE_AGENT_ENDPOINT must be set when minting a Buildkite job OIDC token, or set oidc_token_file")
+		agentBin, err = exec.LookPath("buildkite-agent")
+		if err != nil {
+			return nil, errors.New("buildkite-agent executable not found on PATH: automatic token requests require buildkite-agent v4.23.0 or later, or set oidc_token_file (BUILDKITE_OIDC_TOKEN_FILE)")
 		}
-		parsedAgentURL, err := url.Parse(agentEndpoint)
-		if err != nil || (parsedAgentURL.Scheme != "http" && parsedAgentURL.Scheme != "https") || parsedAgentURL.Host == "" || parsedAgentURL.RawQuery != "" || parsedAgentURL.Fragment != "" {
-			return nil, fmt.Errorf("invalid BUILDKITE_AGENT_ENDPOINT %q: must be an http or https URL", agentEndpoint)
-		}
-		agentAccessToken = strings.TrimSpace(os.Getenv("BUILDKITE_AGENT_ACCESS_TOKEN"))
-		if agentAccessToken == "" {
-			return nil, errors.New("BUILDKITE_AGENT_ACCESS_TOKEN must be set when minting a Buildkite job OIDC token, or set oidc_token_file")
-		}
-		orgID := strings.TrimSpace(os.Getenv("BUILDKITE_ORGANIZATION_ID"))
-		if orgID == "" {
-			return nil, errors.New("BUILDKITE_ORGANIZATION_ID must be set when minting a Buildkite job OIDC token, or set oidc_token_file")
-		}
-
-		audience = defaultOIDCAudience(oauthURL, orgID)
-		oidcURL = fmt.Sprintf("%s/jobs/%s/oidc/tokens", strings.TrimRight(agentEndpoint, "/"), strings.ReplaceAll(url.PathEscape(jobID), ".", "%2E"))
 	}
 
 	sortedScopes := slices.Clone(scopes)
@@ -217,16 +208,16 @@ func newWorkloadIdentityTokenSource(
 				return http.ErrUseLastResponse
 			},
 		},
-		clientID:         clientID,
-		oidcTokenFile:    oidcTokenFile,
-		oidcURL:          oidcURL,
-		agentAccessToken: agentAccessToken,
-		audience:         audience,
-		scope:            strings.Join(sortedScopes, " "),
-		oauthURL:         oauthURL,
-		userAgent:        userAgent,
-		readTimeout:      effectiveTimeout(readTimeout),
-		backoff:          2 * time.Second,
+		agentBin:      agentBin,
+		clientID:      clientID,
+		oidcTokenFile: oidcTokenFile,
+		scopes:        sortedScopes,
+		scope:         strings.Join(sortedScopes, " "),
+		expiresIn:     expiresIn,
+		oauthURL:      oauthURL,
+		userAgent:     userAgent,
+		readTimeout:   effectiveTimeout(readTimeout),
+		backoff:       2 * time.Second,
 	}, nil
 }
 
@@ -254,7 +245,16 @@ func (s *workloadIdentityTokenSource) Token(ctx context.Context) (string, error)
 				defer cancel()
 			}
 
-			token, refreshAt, err := s.exchangeWithRetry(lookupCtx)
+			var (
+				token     string
+				refreshAt time.Time
+				err       error
+			)
+			if s.oidcTokenFile == "" {
+				token, refreshAt, err = s.requestTokenViaAgent(lookupCtx)
+			} else {
+				token, refreshAt, err = s.exchangeWithRetry(lookupCtx)
+			}
 			if err != nil {
 				if lookupCtx.Err() != nil {
 					return "", fmt.Errorf("%w: %w", errWorkloadTokenLookupExpired, err)
@@ -295,6 +295,55 @@ func (s *workloadIdentityTokenSource) cachedToken() string {
 	return s.accessToken
 }
 
+func (s *workloadIdentityTokenSource) requestTokenViaAgent(ctx context.Context) (string, time.Time, error) {
+	args := []string{
+		"api", "request-token",
+		"--format", "json",
+		"--client-id", s.clientID,
+		"--oauth-endpoint", s.oauthURL,
+	}
+	for _, scope := range s.scopes {
+		args = append(args, "--scope", scope)
+	}
+	if s.expiresIn > 0 {
+		args = append(args, "--lifetime", strconv.FormatInt(s.expiresIn, 10))
+	}
+	if strings.TrimSpace(os.Getenv("BUILDKITE_AGENT_JOB_API_SOCKET")) == "" {
+		args = append(args, "--skip-redaction")
+	}
+
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, s.agentBin, args...)
+	cmd.Env = append(
+		os.Environ(),
+		"BUILDKITE_AGENT_DEBUG=false",
+		"BUILDKITE_AGENT_DEBUG_HTTP=false",
+		"BUILDKITE_AGENT_TRACE_HTTP=false",
+	)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = 5 * time.Second
+
+	requestedAt := time.Now()
+	if err := cmd.Run(); err != nil {
+		stderrMsg := strings.TrimSpace(stderr.String())
+		if len(stderrMsg) > maxCapturedBodyBytes {
+			stderrMsg = strings.ToValidUTF8(stderrMsg[:maxCapturedBodyBytes], "")
+		}
+		if strings.Contains(stderrMsg, "unknown subcommand") ||
+			strings.Contains(stderrMsg, "No help topic") ||
+			strings.Contains(stderrMsg, "is not a buildkite-agent command") {
+			return "", time.Time{}, errors.New("installed buildkite-agent does not support 'api request-token' (requires v4.23.0 or later); upgrade buildkite-agent or set oidc_token_file (BUILDKITE_OIDC_TOKEN_FILE)")
+		}
+		if stderrMsg != "" && !strings.Contains(stderrMsg, "bkwi_") {
+			return "", time.Time{}, fmt.Errorf("requesting token via buildkite-agent: %w: %s", err, stderrMsg)
+		}
+		return "", time.Time{}, fmt.Errorf("requesting token via buildkite-agent: %w", err)
+	}
+
+	return parseExchangedToken(&stdout, requestedAt, "requesting token via buildkite-agent")
+}
+
 func (s *workloadIdentityTokenSource) exchangeWithRetry(ctx context.Context) (string, time.Time, error) {
 	var lastErr error
 	for attempt := range 5 {
@@ -313,24 +362,9 @@ func (s *workloadIdentityTokenSource) exchangeWithRetry(ctx context.Context) (st
 			}
 		}
 
-		var (
-			assertion string
-			err       error
-		)
-		if s.oidcTokenFile != "" {
-			assertion, err = readOIDCTokenFile(s.oidcTokenFile)
-		} else {
-			assertion, err = s.mintJobOIDCToken(ctx)
-		}
+		assertion, err := readOIDCTokenFile(s.oidcTokenFile)
 		if err != nil {
-			if ctx.Err() != nil {
-				return "", time.Time{}, errors.Join(lastErr, err)
-			}
-			if !isRetryableTokenError(err) {
-				return "", time.Time{}, err
-			}
-			lastErr = err
-			continue
+			return "", time.Time{}, err
 		}
 
 		token, refreshAt, err := s.exchangeOIDCToken(ctx, assertion)
@@ -361,6 +395,9 @@ func (s *workloadIdentityTokenSource) exchangeOIDCToken(ctx context.Context, ass
 	if s.scope != "" {
 		form.Set("scope", s.scope)
 	}
+	if s.expiresIn > 0 {
+		form.Set("expires_in", strconv.FormatInt(s.expiresIn, 10))
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.oauthURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -387,18 +424,26 @@ func (s *workloadIdentityTokenSource) exchangeOIDCToken(ctx context.Context, ass
 		return "", time.Time{}, parseTokenHTTPError("exchanging OIDC token", s.oauthURL, resp)
 	}
 
+	token, refreshAt, err := parseExchangedToken(resp.Body, requestedAt, "exchanging OIDC token")
+	if err != nil {
+		return "", time.Time{}, &retryableTokenError{err: err}
+	}
+	return token, refreshAt, nil
+}
+
+func parseExchangedToken(r io.Reader, requestedAt time.Time, action string) (string, time.Time, error) {
 	var tokenResp struct {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int    `json:"expires_in"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
-		return "", time.Time{}, &retryableTokenError{err: errors.New("exchanging OIDC token: could not decode response body")}
+	if err := json.NewDecoder(r).Decode(&tokenResp); err != nil {
+		return "", time.Time{}, fmt.Errorf("%s: could not decode response body", action)
 	}
 	if tokenResp.AccessToken == "" {
-		return "", time.Time{}, &retryableTokenError{err: errors.New("exchanging OIDC token: response contained an empty access_token")}
+		return "", time.Time{}, fmt.Errorf("%s: response contained an empty access_token", action)
 	}
 	if tokenResp.ExpiresIn <= 0 {
-		return "", time.Time{}, &retryableTokenError{err: errors.New("exchanging OIDC token: response contained an invalid expires_in")}
+		return "", time.Time{}, fmt.Errorf("%s: response contained an invalid expires_in", action)
 	}
 
 	ttl := time.Duration(tokenResp.ExpiresIn) * time.Second
@@ -406,57 +451,11 @@ func (s *workloadIdentityTokenSource) exchangeOIDCToken(ctx context.Context, ass
 	return tokenResp.AccessToken, refreshAt, nil
 }
 
-func (s *workloadIdentityTokenSource) mintJobOIDCToken(ctx context.Context) (string, error) {
-	payload, err := json.Marshal(struct {
-		Audience string `json:"audience"`
-		Lifetime int    `json:"lifetime"`
-	}{
-		Audience: s.audience,
-		Lifetime: 3600,
-	})
-	if err != nil {
-		return "", fmt.Errorf("requesting Buildkite job OIDC token: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.oidcURL, bytes.NewReader(payload))
-	if err != nil {
-		return "", fmt.Errorf("requesting Buildkite job OIDC token: %w", err)
-	}
-	req.Header.Set("Authorization", "Token "+s.agentAccessToken)
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
-	if s.userAgent != "" {
-		req.Header.Set("User-Agent", s.userAgent)
-	}
-
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		wrapped := fmt.Errorf("requesting Buildkite job OIDC token: %w", unwrapURLError(err))
-		if retryable, _ := retryablehttp.DefaultRetryPolicy(ctx, nil, err); retryable {
-			return "", &retryableTokenError{err: wrapped}
-		}
-		return "", wrapped
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return "", parseTokenHTTPError("requesting Buildkite job OIDC token", s.oidcURL, resp)
-	}
-
-	var minted struct {
-		Token string `json:"token"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&minted); err != nil {
-		return "", &retryableTokenError{err: errors.New("requesting Buildkite job OIDC token: could not decode response body")}
-	}
-	if minted.Token == "" {
-		return "", &retryableTokenError{err: errors.New("requesting Buildkite job OIDC token: response contained an empty token")}
-	}
-
-	return minted.Token, nil
-}
-
 func readOIDCTokenFile(path string) (string, error) {
+	path = strings.TrimPrefix(path, "file://")
+	if path == "" {
+		return "", errors.New("OIDC token file path must not be empty")
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return "", fmt.Errorf("reading OIDC token file: %w", err)
@@ -466,23 +465,6 @@ func readOIDCTokenFile(path string) (string, error) {
 		return "", fmt.Errorf("OIDC token file %q is empty", path)
 	}
 	return token, nil
-}
-
-func defaultOIDCAudience(oauthEndpoint, orgID string) string {
-	origin := "https://api.buildkite.com"
-	if u, err := url.Parse(oauthEndpoint); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
-		host := u.Hostname()
-		if strings.Contains(host, ".") && net.ParseIP(host) == nil {
-			if !strings.HasPrefix(host, "api.") {
-				host = "api." + host
-			}
-			if port := u.Port(); port != "" {
-				host = net.JoinHostPort(host, port)
-			}
-			origin = u.Scheme + "://" + host
-		}
-	}
-	return origin + "/v2/organizations/" + url.PathEscape(orgID)
 }
 
 func parseTokenHTTPError(action, fallbackURL string, resp *http.Response) error {

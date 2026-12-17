@@ -10,6 +10,7 @@ import (
 
 	"github.com/MakeNowJust/heredoc"
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -63,6 +64,7 @@ type providerWorkloadIdentityModel struct {
 	ClientID      types.String `tfsdk:"client_id"`
 	OIDCTokenFile types.String `tfsdk:"oidc_token_file"`
 	Scopes        types.Set    `tfsdk:"scopes"`
+	ExpiresIn     types.Int64  `tfsdk:"expires_in"`
 }
 
 func (tf *terraformProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
@@ -263,7 +265,7 @@ func (*terraformProvider) Schema(ctx context.Context, req provider.SchemaRequest
 					},
 					"oidc_token_file": schema.StringAttribute{
 						Optional:            true,
-						MarkdownDescription: "Path to a file containing an OIDC token to exchange, re-read on every renewal. If not provided, the value is taken from the `BUILDKITE_OIDC_TOKEN_FILE` environment variable, or minted automatically from the Buildkite agent API when running inside a Buildkite job (`BUILDKITE_JOB_ID`).",
+						MarkdownDescription: "Path to a file containing an OIDC token to exchange (optionally prefixed with `file://`), re-read on every renewal. If not provided, the value is taken from the `BUILDKITE_OIDC_TOKEN_FILE` environment variable, or requested automatically via `buildkite-agent api request-token` when running on `buildkite-agent` v4.23.0 or later (`BUILDKITE_JOB_ID`). On older agents or external CI runners, mint an OIDC token to a file and set this attribute.",
 						Validators: []validator.String{
 							stringvalidator.LengthAtLeast(1),
 							noSurroundingWhitespace(),
@@ -279,6 +281,13 @@ func (*terraformProvider) Schema(ctx context.Context, req provider.SchemaRequest
 								stringvalidator.LengthAtLeast(1),
 								noSurroundingWhitespace(),
 							),
+						},
+					},
+					"expires_in": schema.Int64Attribute{
+						Optional:            true,
+						MarkdownDescription: "Requested lifetime of the exchanged API token in seconds (`1` to `3600`), up to the workload identity's `max_token_ttl_seconds`. If not provided, the workload identity's maximum token lifetime is used.",
+						Validators: []validator.Int64{
+							int64validator.Between(1, 3600),
 						},
 					},
 				},
