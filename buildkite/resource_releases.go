@@ -357,6 +357,20 @@ func (r *releasesResource) Update(ctx context.Context, req resource.UpdateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if r.kind == "deployable" && state.Type.IsNull() {
+		// The plan let this through without knowing the Deployable's type, so check it before recording it.
+		requestCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		var current releasesRegistration
+		if err := r.client.makeRequest(requestCtx, http.MethodGet, r.idPath(data.UUID.ValueString()), nil, &current); err != nil {
+			resp.Diagnostics.AddError("Unable to read registration", err.Error())
+			return
+		}
+		if current.Type != data.Type.ValueString() {
+			resp.Diagnostics.AddError("Deployable type mismatch", fmt.Sprintf("The Deployable's type is %q, which can't be changed to %q. Set type to %q to keep it, or plan with refresh to replace it under a new name.", current.Type, data.Type.ValueString(), current.Type))
+			return
+		}
+	}
 	body := map[string]interface{}{}
 	if !data.Name.Equal(state.Name) {
 		body["name"] = data.Name.ValueString()

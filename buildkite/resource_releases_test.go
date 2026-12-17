@@ -570,3 +570,55 @@ resource "buildkite_deployable" "test" {
 		},
 	})
 }
+
+// Without a refresh the plan can't tell that the configured type is wrong, so the apply has to.
+func TestReleasesUpgradeDeployableWithWrongType(t *testing.T) {
+	server, api := newFakeReleasesAPI(t)
+	id := api.seed("deployables", "helm-chart", map[string]any{"type": "generic"})
+	provider := fakeWorkloadIdentityProvider(server)
+	config := func(name, deployableType string) string {
+		return provider + fmt.Sprintf(`
+resource "buildkite_deployable" "chart" {
+  name = %q
+  type = %q
+}
+`, name, deployableType)
+	}
+	mismatch := regexp.MustCompile("Deployable type mismatch")
+	resource.UnitTest(t, resource.TestCase{
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_5_0)},
+		AdditionalCLIOptions:   &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{"buildkite": {Source: "buildkite/buildkite", VersionConstraint: "1.53.0"}},
+				Config: provider + fmt.Sprintf(`
+import {
+  to = buildkite_deployable.chart
+  id = %q
+}
+resource "buildkite_deployable" "chart" {
+  name = "helm-chart"
+}
+`, id),
+			},
+			{ProtoV6ProviderFactories: protoV6ProviderFactories(), Config: config("helm-chart", "oci_image"), ExpectError: mismatch},
+			{ProtoV6ProviderFactories: protoV6ProviderFactories(), Config: config("renamed", "oci_image"), ExpectError: mismatch},
+			{
+				ProtoV6ProviderFactories: protoV6ProviderFactories(),
+				Config:                   config("helm-chart", "generic"),
+				Check: func(s *terraform.State) error {
+					state := s.RootModule().Resources["buildkite_deployable.chart"].Primary.Attributes
+					if state["uuid"] != id || state["type"] != "generic" {
+						return fmt.Errorf("unexpected state %#v", state)
+					}
+					return nil
+				},
+			},
+		},
+	})
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if name := api.records["deployables/"+id]["name"]; name != "helm-chart" {
+		t.Fatalf("rejected update renamed the Deployable to %q", name)
+	}
+}
