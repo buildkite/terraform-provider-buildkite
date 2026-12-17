@@ -5,7 +5,7 @@ subcategory: ""
 description: |-
   ~> Preview: Buildkite Releases is a preview feature and is not yet generally available.
   Manages a Releases Deployable registration, not build job artifacts or Version publications. Provider 1.49.0 called this resource buildkite_deployment_artifact. To keep an existing registration, rename the resource and add a moved block from buildkite_deployment_artifact.<name> to buildkite_deployable.<name>.
-  Destroy archives the registration, preserving history and reserving its name. Create rejects existing active or archived names by default. For manual recovery, unarchive the registration and import its UUID, or set allow_unarchive_on_create = true to restore a matching archived registration. Refresh treats an archived registration as absent; it never unarchives during read.
+  Destroy archives the registration, preserving history and reserving its name. Create rejects existing active or archived names by default. For manual recovery, unarchive the registration and import its UUID, or set allow_unarchive_on_create = true to restore a matching archived registration. Refresh treats an archived registration as absent; it never unarchives during read. A type change requires replacement, which conflicts with the reserved name; choose a different name too.
 ---
 
 # buildkite_deployable (Resource)
@@ -14,13 +14,14 @@ description: |-
 
 Manages a Releases Deployable registration, not build job artifacts or Version publications. Provider 1.49.0 called this resource `buildkite_deployment_artifact`. To keep an existing registration, rename the resource and add a `moved` block from `buildkite_deployment_artifact.<name>` to `buildkite_deployable.<name>`.
 
-Destroy archives the registration, preserving history and reserving its name. Create rejects existing active or archived names by default. For manual recovery, unarchive the registration and import its UUID, or set `allow_unarchive_on_create = true` to restore a matching archived registration. Refresh treats an archived registration as absent; it never unarchives during read.
+Destroy archives the registration, preserving history and reserving its name. Create rejects existing active or archived names by default. For manual recovery, unarchive the registration and import its UUID, or set `allow_unarchive_on_create = true` to restore a matching archived registration. Refresh treats an archived registration as absent; it never unarchives during read. A type change requires replacement, which conflicts with the reserved name; choose a different name too.
 
 ## Example Usage
 
 ```terraform
 resource "buildkite_deployable" "api" {
   name = "payments-api"
+  type = "oci_image"
 }
 
 # Destroy archives this registration and reserves its name.
@@ -33,10 +34,11 @@ resource "buildkite_deployable" "api" {
 ### Required
 
 - `name` (String) The registration name. Unique within the organization, including archived registrations. Renamed in place.
+- `type` (String) What kind of content the Deployable holds, which decides how its Versions are identified. `oci_image` is for container images, identified by digest. `generic` is for anything else, such as Helm charts and frontend bundles, identified by a value derived from the content. Changing the type requires replacement.
 
 ### Optional
 
-- `allow_unarchive_on_create` (Boolean) Allow create to restore an archived registration with the same name, retaining its UUID and history. Defaults to `false`. Never adopts an active registration. This flag has no effect on updates or refresh.
+- `allow_unarchive_on_create` (Boolean) Allow create to restore an archived registration with the same name and type, retaining its UUID and history. Defaults to `false`. Never adopts an active registration. This flag has no effect on updates or refresh.
 
 ### Read-Only
 

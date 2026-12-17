@@ -43,6 +43,7 @@ type releasesRegistration struct {
 	UUID       string            `json:"id"`
 	ID         string            `json:"graphql_id"`
 	Name       string            `json:"name"`
+	Type       string            `json:"type"`
 	ArchivedAt *string           `json:"archived_at"`
 	Labels     map[string]string `json:"labels"`
 	Deployable struct {
@@ -53,6 +54,7 @@ type releasesRegistration struct {
 type releasesResourceData struct {
 	UUID           types.String
 	Name           types.String
+	Type           types.String
 	AllowRestore   types.Bool
 	Labels         types.Map
 	DeployableUUID types.String
@@ -104,6 +106,24 @@ func (r *releasesResource) Schema(ctx context.Context, req resource.SchemaReques
 	case "deployable":
 		description = "Manages a Releases Deployable registration, not build job artifacts or Version publications. " +
 			"Provider 1.49.0 called this resource `buildkite_deployment_artifact`. To keep an existing registration, rename the resource and add a `moved` block from `buildkite_deployment_artifact.<name>` to `buildkite_deployable.<name>`."
+		attrs["type"] = schema.StringAttribute{
+			Required: true,
+			MarkdownDescription: "What kind of content the Deployable holds, which decides how its Versions are identified. " +
+				"`oci_image` is for container images, identified by digest. `generic` is for anything else, such as Helm charts and frontend bundles, identified by a value derived from the content. " +
+				"Changing the type requires replacement.",
+			Validators: []validator.String{stringvalidator.OneOf("generic", "oci_image")},
+			PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(
+				func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+					// State from before provider support for types has none until it is refreshed.
+					resp.RequiresReplace = !req.StateValue.IsNull()
+				},
+				"Changing the type requires replacement.", "Changing the type requires replacement.",
+			)},
+		}
+		restore := attrs["allow_unarchive_on_create"].(schema.BoolAttribute)
+		restore.MarkdownDescription = "Allow create to restore an archived registration with the same name and type, retaining its UUID and history. Defaults to `false`. Never adopts an active registration. This flag has no effect on updates or refresh."
+		attrs["allow_unarchive_on_create"] = restore
+		lifecycle += " A type change requires replacement, which conflicts with the reserved name; choose a different name too."
 	case "release_resource":
 		description = "Manages a Releases Resource: a named registration of something that gets deployed, such as one service in one environment, with labels and an immutable Deployable binding. " +
 			"No deployment or observed version state is managed."
@@ -136,7 +156,8 @@ func (r *releasesResource) Schema(ctx context.Context, req resource.SchemaReques
 }
 
 // MoveState lets a moved block turn buildkite_deployment_artifact, from provider
-// 1.49.0, into buildkite_deployable without recreating it. Their schemas are identical.
+// 1.49.0, into buildkite_deployable without recreating it. Their schemas differ only by type,
+// which the refresh after the move fills in.
 func (r *releasesResource) MoveState(ctx context.Context) []resource.StateMover {
 	if r.kind != "deployable" {
 		return nil
@@ -168,6 +189,9 @@ func (r *releasesResource) data(ctx context.Context, reader releasesAttributeRea
 		"name":                      &data.Name,
 		"allow_unarchive_on_create": &data.AllowRestore,
 	}
+	if r.kind == "deployable" {
+		fields["type"] = &data.Type
+	}
 	if r.kind == "release_resource" {
 		fields["labels"] = &data.Labels
 		fields["deployable_uuid"] = &data.DeployableUUID
@@ -185,6 +209,9 @@ func (r *releasesResource) setState(ctx context.Context, state *tfsdk.State, dat
 		"uuid":                      remote.UUID,
 		"name":                      remote.Name,
 		"allow_unarchive_on_create": data.AllowRestore.ValueBool(),
+	}
+	if r.kind == "deployable" {
+		fields["type"] = remote.Type
 	}
 	if r.kind == "release_resource" {
 		if remote.Labels == nil {
@@ -228,6 +255,9 @@ func (r *releasesResource) Create(ctx context.Context, req resource.CreateReques
 	body := map[string]interface{}{"name": data.Name.ValueString()}
 	lookupCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if r.kind == "deployable" {
+		body["type"] = data.Type.ValueString()
+	}
 	if r.kind == "release_resource" {
 		body["deployable"] = map[string]string{"id": data.DeployableUUID.ValueString()}
 		var labels map[string]string
@@ -249,6 +279,10 @@ func (r *releasesResource) Create(ctx context.Context, req resource.CreateReques
 			}
 			if r.kind == "release_resource" && !strings.EqualFold(remote.Deployable.UUID, data.DeployableUUID.ValueString()) {
 				resp.Diagnostics.AddError("Archived registration binding mismatch", "The archived registration's immutable Deployable binding does not match the configuration. It has not been restored.")
+				return
+			}
+			if r.kind == "deployable" && remote.Type != data.Type.ValueString() {
+				resp.Diagnostics.AddError("Archived registration type mismatch", fmt.Sprintf("The archived registration's type is %q, which can't be changed to %q. It has not been restored.", remote.Type, data.Type.ValueString()))
 				return
 			}
 			requestCtx, done := mutationContext(ctx, timeout)
