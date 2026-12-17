@@ -446,7 +446,11 @@ func TestUnitProviderWorkloadIdentityValidation(t *testing.T) {
 	t.Run("older buildkite-agent without api request-token directs user to v4.23.0+ or oidc_token_file", func(t *testing.T) {
 		t.Setenv("BUILDKITE_JOB_ID", "job-1")
 		installFakeBuildkiteAgent(t, `
-echo 'buildkite-agent: unknown subcommand "api"' >&2
+cat >&2 <<'EOF'
+Incorrect Usage: flag provided but not defined: -format
+
+buildkite-agent: fatal: flag provided but not defined: -format
+EOF
 exit 1
 `)
 		src, err := newWorkloadIdentityTokenSource("bkwi_client", "", defaultOAuthEndpoint, "", nil, 0, DefaultTimeout)
@@ -455,7 +459,22 @@ exit 1
 		}
 		_, err = src.Token(t.Context())
 		if err == nil || !strings.Contains(err.Error(), "v4.23.0") || !strings.Contains(err.Error(), "oidc_token_file") {
-			t.Fatalf("older agent Token() = %v, want v4.23.0 / oidc_token_file message", err)
+			t.Fatalf("v4.22.0 agent Token() = %v, want v4.23.0 / oidc_token_file message", err)
+		}
+		if strings.Contains(err.Error(), "flag provided but not defined") {
+			t.Errorf("v4.22.0 agent Token() exposed raw flag parser error: %v", err)
+		}
+
+		installFakeBuildkiteAgent(t, `
+echo 'buildkite-agent: unknown subcommand "api"' >&2
+exit 1
+`)
+		srcNoFlags, err := newWorkloadIdentityTokenSource("bkwi_client", "", defaultOAuthEndpoint, "", nil, 0, DefaultTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := srcNoFlags.Token(t.Context()); err == nil || !strings.Contains(err.Error(), "v4.23.0") {
+			t.Fatalf("unknown subcommand Token() = %v, want v4.23.0 message", err)
 		}
 	})
 

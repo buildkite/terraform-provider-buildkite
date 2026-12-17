@@ -324,9 +324,9 @@ func (s *workloadIdentityTokenSource) requestTokenViaAgent(ctx context.Context) 
 		if len(stderrMsg) > maxCapturedBodyBytes {
 			stderrMsg = strings.ToValidUTF8(stderrMsg[:maxCapturedBodyBytes], "")
 		}
-		if strings.Contains(stderrMsg, "unknown subcommand") ||
-			strings.Contains(stderrMsg, "No help topic") ||
-			strings.Contains(stderrMsg, "is not a buildkite-agent command") {
+		var exitErr *exec.ExitError
+		isRefusal := errors.As(err, &exitErr) && exitErr.ExitCode() == 77
+		if !isRefusal && (isUnsupportedAgentCLIOutput(stderrMsg) || isUnsupportedAgentCLIOutput(stdout.String())) {
 			return "", time.Time{}, errors.New("installed buildkite-agent does not support 'api request-token' (requires v4.23.0 or later); upgrade buildkite-agent or set oidc_token_file (BUILDKITE_OIDC_TOKEN_FILE)")
 		}
 		if stderrMsg != "" && !strings.Contains(stderrMsg, "bkwi_") {
@@ -336,6 +336,13 @@ func (s *workloadIdentityTokenSource) requestTokenViaAgent(ctx context.Context) 
 	}
 
 	return parseExchangedToken(&stdout, requestedAt, "requesting token via buildkite-agent")
+}
+
+func isUnsupportedAgentCLIOutput(stderrMsg string) bool {
+	return strings.Contains(stderrMsg, "unknown subcommand") ||
+		strings.Contains(stderrMsg, "No help topic") ||
+		strings.Contains(stderrMsg, "is not a buildkite-agent command") ||
+		strings.Contains(stderrMsg, "flag provided but not defined")
 }
 
 func (s *workloadIdentityTokenSource) exchangeWithRetry(ctx context.Context) (string, time.Time, error) {
