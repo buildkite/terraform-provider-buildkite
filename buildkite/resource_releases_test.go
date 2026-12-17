@@ -76,7 +76,8 @@ func (a *fakeReleasesAPI) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	// Like the API, serve the deprecated artifacts paths as aliases, so provider
 	// 1.49.0 can create the state that upgrade tests migrate.
-	if parts[0] == "artifacts" {
+	legacyPath := parts[0] == "artifacts"
+	if legacyPath {
 		parts[0] = "deployables"
 	}
 	route := parts[0]
@@ -116,6 +117,15 @@ func (a *fakeReleasesAPI) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 			extra["deployable"] = map[string]any{"id": deployable["id"], "graphql_id": deployable["graphql_id"], "name": deployable["name"]}
 			extra["labels"] = body["labels"]
+		} else if legacyPath {
+			extra["type"] = "generic" // 1.49.0 predates types; its records became generic.
+		} else {
+			allowed = append(allowed, "type")
+			if body["type"] != "generic" && body["type"] != "oci_image" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
+			}
+			extra["type"] = body["type"]
 		}
 		if rejectUnknown(allowed...) {
 			return
@@ -195,6 +205,7 @@ func releasesConfig(provider, name, labels string, restore bool) string {
 	return provider + fmt.Sprintf(`
 resource "buildkite_deployable" "test" {
   name = "%[1]s-deployable"
+  type = "oci_image"
   allow_unarchive_on_create = %[3]t
 }
 resource "buildkite_release_resource" "test" {
@@ -229,6 +240,9 @@ func releasesLifecycle(t *testing.T, provider string, client *Client) resource.T
 				wantName := name + "-" + strings.TrimSuffix(strings.TrimPrefix(route, "releases/"), "s")
 				if remote.UUID != ids[address] || remote.ID != state["id"] || remote.Name != wantName || remote.ArchivedAt != nil || state["name"] != wantName || state["allow_unarchive_on_create"] != fmt.Sprint(restore) {
 					return fmt.Errorf("unexpected %s state/remote: %#v / %#v (want name %s)", address, state, remote, wantName)
+				}
+				if route == "deployables" && (remote.Type != "oci_image" || state["type"] != "oci_image") {
+					return fmt.Errorf("type = %q in state, %q in the API, want oci_image", state["type"], remote.Type)
 				}
 				if route == "releases/resources" && !reflect.DeepEqual(remote.Labels, labels) {
 					return fmt.Errorf("labels = %#v, want %#v", remote.Labels, labels)
@@ -300,6 +314,7 @@ moved {
 }
 resource "buildkite_deployable" "image" {
   name = "rails-image"
+  type = "generic"
 }
 `
 	var deployableUUID string
@@ -341,16 +356,23 @@ func TestAccReleasesRegistrationLifecycle(t *testing.T) {
 
 func TestReleasesCreateConflictsAndRestore(t *testing.T) {
 	for _, kind := range []string{"deployable", "release_resource"} {
-		for _, scenario := range []string{"active-default", "archived-default", "active-opt-in", "archived-opt-in", "absent-opt-in", "wrong-binding", "archived-uppercase-opt-in"} {
+		for _, scenario := range []string{"active-default", "archived-default", "active-opt-in", "archived-opt-in", "absent-opt-in", "wrong-binding", "wrong-type", "archived-uppercase-opt-in"} {
 			if (scenario == "wrong-binding" || scenario == "archived-uppercase-opt-in") && kind != "release_resource" {
+				continue
+			}
+			if scenario == "wrong-type" && kind != "deployable" {
 				continue
 			}
 			t.Run(kind+"/"+scenario, func(t *testing.T) {
 				server, api := newFakeReleasesAPI(t)
 				deployable := api.seed("deployables", "deployable", nil)
 				route := map[string]string{"deployable": "deployables", "release_resource": "releases/resources"}[kind]
-				extra, configExtra := map[string]any{}, ""
+				extra, configExtra := map[string]any{"type": "generic"}, `type = "generic"`
+				if scenario == "wrong-type" {
+					configExtra = `type = "oci_image"`
+				}
 				if kind == "release_resource" {
+					delete(extra, "type")
 					extra["labels"] = map[string]string{"old": "remove"}
 					extra["deployable"] = map[string]string{"id": deployable}
 					configExtra = fmt.Sprintf("labels = { new = \"keep\" }\ndeployable_uuid = %q", deployable)
@@ -361,7 +383,7 @@ func TestReleasesCreateConflictsAndRestore(t *testing.T) {
 						configExtra = strings.ReplaceAll(configExtra, deployable, strings.ToUpper(deployable))
 					}
 				}
-				archived := strings.HasPrefix(scenario, "archived") || scenario == "wrong-binding"
+				archived := strings.HasPrefix(scenario, "archived") || scenario == "wrong-binding" || scenario == "wrong-type"
 				if archived {
 					extra["archived_at"] = "2026-11-18T00:00:00Z"
 				}
@@ -369,7 +391,7 @@ func TestReleasesCreateConflictsAndRestore(t *testing.T) {
 				if scenario != "absent-opt-in" {
 					id = api.seed(route, "registration", extra)
 				}
-				optIn := strings.HasSuffix(scenario, "opt-in") || scenario == "wrong-binding"
+				optIn := strings.HasSuffix(scenario, "opt-in") || scenario == "wrong-binding" || scenario == "wrong-type"
 				config := fakeWorkloadIdentityProvider(server) + fmt.Sprintf(`
 resource "buildkite_%s" "test" {
   name = "registration"
@@ -378,7 +400,7 @@ resource "buildkite_%s" "test" {
 }`, kind, optIn, configExtra)
 				step := resource.TestStep{Config: config}
 				if scenario != "archived-opt-in" && scenario != "absent-opt-in" && scenario != "archived-uppercase-opt-in" {
-					step.ExpectError = regexp.MustCompile("Unable to create registration|Registration already exists|Archived registration binding mismatch")
+					step.ExpectError = regexp.MustCompile("Unable to create registration|Registration already exists|Archived registration (binding|type) mismatch")
 				} else {
 					step.ConfigPlanChecks = resource.ConfigPlanChecks{PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
 					step.Check = func(s *terraform.State) error {
@@ -474,4 +496,129 @@ resource "buildkite_release_resource" "test" {
 				ConfigPlanChecks: resource.ConfigPlanChecks{PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectResourceAction("buildkite_release_resource.test", plancheck.ResourceActionDestroyBeforeCreate)}}},
 		},
 	})
+}
+
+// State written before the provider knew about types has none. Refresh fills it in, and a plan that
+// skips refresh must not replace the registration just because its type is missing.
+func TestReleasesUpgradeDeployableWithoutType(t *testing.T) {
+	for _, refresh := range []bool{true, false} {
+		t.Run(fmt.Sprintf("refresh=%t", refresh), func(t *testing.T) {
+			server, api := newFakeReleasesAPI(t)
+			id := api.seed("deployables", "helm-chart", map[string]any{"type": "generic"})
+			provider := fakeWorkloadIdentityProvider(server)
+			action := plancheck.ResourceActionNoop
+			if !refresh {
+				action = plancheck.ResourceActionUpdate
+			}
+			resource.UnitTest(t, resource.TestCase{
+				TerraformVersionChecks: []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_5_0)},
+				AdditionalCLIOptions:   &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: !refresh}},
+				Steps: []resource.TestStep{
+					{
+						ExternalProviders: map[string]resource.ExternalProvider{"buildkite": {Source: "buildkite/buildkite", VersionConstraint: "1.53.0"}},
+						Config: provider + fmt.Sprintf(`
+import {
+  to = buildkite_deployable.chart
+  id = %q
+}
+resource "buildkite_deployable" "chart" {
+  name = "helm-chart"
+}
+`, id),
+						Check: resource.TestCheckNoResourceAttr("buildkite_deployable.chart", "type"),
+					},
+					{
+						ProtoV6ProviderFactories: protoV6ProviderFactories(),
+						Config: provider + `
+resource "buildkite_deployable" "chart" {
+  name = "helm-chart"
+  type = "generic"
+}
+`,
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction("buildkite_deployable.chart", action)},
+							PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+						},
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr("buildkite_deployable.chart", "uuid", id),
+							resource.TestCheckResourceAttr("buildkite_deployable.chart", "type", "generic"),
+						),
+					},
+				},
+			})
+		})
+	}
+}
+
+func TestReleasesDeployableType(t *testing.T) {
+	server, _ := newFakeReleasesAPI(t)
+	config := func(attributes string) string {
+		return fakeWorkloadIdentityProvider(server) + fmt.Sprintf(`
+resource "buildkite_deployable" "test" {
+  name = "registration"
+  %s
+}`, attributes)
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: config(""), PlanOnly: true, ExpectError: regexp.MustCompile(`"type" is required`)},
+			{Config: config(`type = "helm_chart"`), PlanOnly: true, ExpectError: regexp.MustCompile(`value must be one of`)},
+			{Config: config(`type = "generic"`)},
+			{Config: config(`type = "oci_image"`), PlanOnly: true, ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectResourceAction("buildkite_deployable.test", plancheck.ResourceActionDestroyBeforeCreate)}}},
+		},
+	})
+}
+
+// Without a refresh the plan can't tell that the configured type is wrong, so the apply has to.
+func TestReleasesUpgradeDeployableWithWrongType(t *testing.T) {
+	server, api := newFakeReleasesAPI(t)
+	id := api.seed("deployables", "helm-chart", map[string]any{"type": "generic"})
+	provider := fakeWorkloadIdentityProvider(server)
+	config := func(name, deployableType string) string {
+		return provider + fmt.Sprintf(`
+resource "buildkite_deployable" "chart" {
+  name = %q
+  type = %q
+}
+`, name, deployableType)
+	}
+	mismatch := regexp.MustCompile("Deployable type mismatch")
+	resource.UnitTest(t, resource.TestCase{
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_5_0)},
+		AdditionalCLIOptions:   &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{"buildkite": {Source: "buildkite/buildkite", VersionConstraint: "1.53.0"}},
+				Config: provider + fmt.Sprintf(`
+import {
+  to = buildkite_deployable.chart
+  id = %q
+}
+resource "buildkite_deployable" "chart" {
+  name = "helm-chart"
+}
+`, id),
+			},
+			{ProtoV6ProviderFactories: protoV6ProviderFactories(), Config: config("helm-chart", "oci_image"), ExpectError: mismatch},
+			{ProtoV6ProviderFactories: protoV6ProviderFactories(), Config: config("renamed", "oci_image"), ExpectError: mismatch},
+			{
+				ProtoV6ProviderFactories: protoV6ProviderFactories(),
+				Config:                   config("helm-chart", "generic"),
+				Check: func(s *terraform.State) error {
+					state := s.RootModule().Resources["buildkite_deployable.chart"].Primary.Attributes
+					if state["uuid"] != id || state["type"] != "generic" {
+						return fmt.Errorf("unexpected state %#v", state)
+					}
+					return nil
+				},
+			},
+		},
+	})
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if name := api.records["deployables/"+id]["name"]; name != "helm-chart" {
+		t.Fatalf("rejected update renamed the Deployable to %q", name)
+	}
 }

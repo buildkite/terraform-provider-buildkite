@@ -1,5 +1,6 @@
 resource "buildkite_deployable" "api" {
   name = "payments-api"
+  type = "oci_image"
 }
 
 resource "buildkite_release_resource" "api_production" {

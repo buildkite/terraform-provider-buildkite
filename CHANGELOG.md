@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+* The preview Releases `buildkite_deployable` resource now requires `type`, either `generic` or `oci_image`, because the API requires it to create a Deployable. Add `type = "generic"` to existing Deployables. Changing the type requires replacement and a new name.
+
 ### Fixed
 
 * `buildkite_organization_membership` now sends the required trigger choice when removing an active member. Set `disable_triggers_on_destroy` to `true` or `false` and run `terraform apply` before removing or replacing the resource. Downgrades and pending invitation revocations don't require this setting.
