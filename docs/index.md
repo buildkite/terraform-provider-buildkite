@@ -30,17 +30,20 @@ provider "buildkite" {
   # api_token = ""
 }
 
-# Or authenticate in a Buildkite job with workload identity federation
+# Add a pipeline
+resource "buildkite_pipeline" "pipeline" {
+  # ...
+}
+```
+
+To authenticate with [workload identity federation](https://buildkite.com/docs/apis/workload-identity-federation) inside a Buildkite job on `buildkite-agent` v4.23.0 or later:
+
+```terraform
 provider "buildkite" {
   organization = "acme-inc"
   workload_identity {
     client_id = "YOUR_CLIENT_ID"
   }
-}
-
-# Add a pipeline
-resource "buildkite_pipeline" "pipeline" {
-  # ...
 }
 ```
 
@@ -77,7 +80,7 @@ Optional:
 
 - `client_id` (String) The Client ID of the Buildkite workload identity. If not provided, the value is taken from the `BUILDKITE_WORKLOAD_IDENTITY_CLIENT_ID` environment variable.
 - `lifetime` (Number) Requested lifetime of the exchanged API token in seconds (`1` to `3600`), up to the workload identity's `max_token_ttl_seconds`. If not provided, the workload identity's maximum token lifetime is used.
-- `oidc_token_file` (String) Path to a file containing an OIDC token to exchange (optionally prefixed with `file://`), re-read on every renewal. If not provided, the value is taken from the `BUILDKITE_OIDC_TOKEN_FILE` environment variable, or requested automatically via `buildkite-agent api request-token` when running in a Buildkite job on `buildkite-agent` v4.23.0 or later. On older agents or external CI runners, mint an OIDC token to a file and set this attribute.
+- `oidc_token_file` (String) Path to a file containing an OIDC token to exchange (optionally prefixed with `file://`), re-read before each exchange. If not provided, the value is taken from the `BUILDKITE_OIDC_TOKEN_FILE` environment variable, or requested automatically via `buildkite-agent api request-token` when running in a Buildkite job on `buildkite-agent` v4.23.0 or later. OIDC tokens carrying a `jti` claim (including Buildkite agent and GitHub Actions tokens) are single-use, so an external process must write a fresh token to this file before each exchange, including between the plan and apply phases of `terraform apply`, on retries, and before renewals.
 - `scopes` (Set of String) API token scopes to request when exchanging the OIDC token. Must be a subset of the workload identity's `grantable_token_scopes`. If not provided, the workload identity's `default_token_scopes` are used.
 
 ## When an operation fails partway
