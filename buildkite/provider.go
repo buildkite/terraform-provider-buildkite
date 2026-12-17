@@ -10,16 +10,22 @@ import (
 
 	"github.com/MakeNowJust/heredoc"
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
+	"github.com/hashicorp/terraform-plugin-framework-validators/objectvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	resourceschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 const (
 	defaultGraphqlEndpoint = "https://graphql.buildkite.com/v1"
+	defaultOAuthEndpoint   = "https://buildkite.com/oauth/token"
 	defaultRestEndpoint    = "https://api.buildkite.com"
 
 	DefaultTimeout               = 180 * time.Second
@@ -30,10 +36,12 @@ const (
 )
 
 const (
-	SchemaKeyOrganization = "organization"
-	SchemaKeyAPIToken     = "api_token"
-	SchemaKeyGraphqlURL   = "graphql_url"
-	SchemaKeyRestURL      = "rest_url"
+	SchemaKeyOrganization     = "organization"
+	SchemaKeyAPIToken         = "api_token"
+	SchemaKeyGraphqlURL       = "graphql_url"
+	SchemaKeyOAuthURL         = "oauth_url"
+	SchemaKeyRestURL          = "rest_url"
+	SchemaKeyWorkloadIdentity = "workload_identity"
 )
 
 type terraformProvider struct {
@@ -46,18 +54,30 @@ type providerModel struct {
 	ArchivePipelineOnDelete types.Bool     `tfsdk:"archive_pipeline_on_delete"`
 	GraphqlUrl              types.String   `tfsdk:"graphql_url"`
 	MaxRetries              types.Int64    `tfsdk:"max_retries"`
+	OAuthURL                types.String   `tfsdk:"oauth_url"`
 	Organization            types.String   `tfsdk:"organization"`
 	RestURL                 types.String   `tfsdk:"rest_url"`
 	Timeouts                timeouts.Value `tfsdk:"timeouts"`
+	WorkloadIdentity        types.Object   `tfsdk:"workload_identity"`
+}
+
+type providerWorkloadIdentityModel struct {
+	ClientID      types.String `tfsdk:"client_id"`
+	OIDCTokenFile types.String `tfsdk:"oidc_token_file"`
+	Scopes        types.Set    `tfsdk:"scopes"`
 }
 
 func (tf *terraformProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
 	var data providerModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	tf.archivePipelineOnDelete = data.ArchivePipelineOnDelete.ValueBool()
 
 	apiToken := os.Getenv("BUILDKITE_API_TOKEN")
 	graphqlUrl := defaultGraphqlEndpoint
+	oauthURL := defaultOAuthEndpoint
 	organization := getenv("BUILDKITE_ORGANIZATION_SLUG")
 	restURL := defaultRestEndpoint
 
@@ -68,6 +88,11 @@ func (tf *terraformProvider) Configure(ctx context.Context, req provider.Configu
 		graphqlUrl = data.GraphqlUrl.ValueString()
 	} else if v, ok := os.LookupEnv("BUILDKITE_GRAPHQL_URL"); ok {
 		graphqlUrl = v
+	}
+	if data.OAuthURL.ValueString() != "" {
+		oauthURL = data.OAuthURL.ValueString()
+	} else if v, ok := os.LookupEnv("BUILDKITE_OAUTH_URL"); ok {
+		oauthURL = v
 	}
 	if data.Organization.ValueString() != "" {
 		organization = data.Organization.ValueString()
@@ -83,14 +108,22 @@ func (tf *terraformProvider) Configure(ctx context.Context, req provider.Configu
 		maxRetries = int(data.MaxRetries.ValueInt64())
 	}
 
+	apiToken = strings.TrimSpace(apiToken)
+	ua := userAgent("buildkite", tf.version, req.TerraformVersion)
+	tokenSource := configureWorkloadIdentity(ctx, data, apiToken, oauthURL, ua, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	config := clientConfig{
-		apiToken:   strings.TrimSpace(apiToken),
-		graphqlURL: strings.TrimSpace(graphqlUrl),
-		org:        strings.TrimSpace(organization),
-		restURL:    strings.TrimSpace(restURL),
-		timeouts:   data.Timeouts,
-		userAgent:  userAgent("buildkite", tf.version, req.TerraformVersion),
-		maxRetries: maxRetries,
+		apiToken:    apiToken,
+		tokenSource: tokenSource,
+		graphqlURL:  strings.TrimSpace(graphqlUrl),
+		org:         strings.TrimSpace(organization),
+		restURL:     strings.TrimSpace(restURL),
+		timeouts:    data.Timeouts,
+		userAgent:   ua,
+		maxRetries:  maxRetries,
 	}
 	client := NewClient(&config)
 
@@ -196,12 +229,19 @@ func (*terraformProvider) Schema(ctx context.Context, req provider.SchemaRequest
 			},
 			SchemaKeyAPIToken: schema.StringAttribute{
 				Optional:            true,
-				MarkdownDescription: "API token with GraphQL access and `write_pipelines`, `read_pipelines`, `write_suites`, `read_notification_services`, `write_notification_services`, `read_organization_settings`, `write_organization_settings`, `read_clusters`, and `write_clusters` REST API scopes. The `buildkite_organization` resource and data source both read the organization API settings endpoint, so both need `read_organization_settings`; only the resource needs `write_organization_settings`. The `buildkite_cluster_agent_image` resource needs both `read_clusters` and `write_clusters`; its data source needs only `read_clusters`. Both require permission to manage the cluster. The `buildkite_workload_identity` resource needs `read_workload_identities`, `write_workload_identities`, and `delete_workload_identities`, and an organization administrator's token. You can generate a token from [your settings page](https://buildkite.com/user/api-access-tokens/new?description=terraform&scopes[]=write_pipelines&scopes[]=write_suites&scopes[]=read_pipelines&scopes[]=read_notification_services&scopes[]=write_notification_services&scopes[]=read_organization_settings&scopes[]=write_organization_settings&scopes[]=read_clusters&scopes[]=write_clusters&scopes[]=graphql). If not provided, the value is taken from the `BUILDKITE_API_TOKEN` environment variable.",
+				MarkdownDescription: "API token with GraphQL access and `write_pipelines`, `read_pipelines`, `write_suites`, `read_notification_services`, `write_notification_services`, `read_organization_settings`, `write_organization_settings`, `read_clusters`, and `write_clusters` REST API scopes. The `buildkite_organization` resource and data source both read the organization API settings endpoint, so both need `read_organization_settings`; only the resource needs `write_organization_settings`. The `buildkite_cluster_agent_image` resource needs both `read_clusters` and `write_clusters`; its data source needs only `read_clusters`. Both require permission to manage the cluster. The `buildkite_workload_identity` resource needs `read_workload_identities`, `write_workload_identities`, and `delete_workload_identities`, and an organization administrator's token. You can generate a token from [your settings page](https://buildkite.com/user/api-access-tokens/new?description=terraform&scopes[]=write_pipelines&scopes[]=write_suites&scopes[]=read_pipelines&scopes[]=read_notification_services&scopes[]=write_notification_services&scopes[]=read_organization_settings&scopes[]=write_organization_settings&scopes[]=read_clusters&scopes[]=write_clusters&scopes[]=graphql). If not provided, the value is taken from the `BUILDKITE_API_TOKEN` environment variable. Conflicts with `workload_identity`.",
 				Sensitive:           true,
+				Validators: []validator.String{
+					stringvalidator.ConflictsWith(path.MatchRoot(SchemaKeyWorkloadIdentity)),
+				},
 			},
 			SchemaKeyGraphqlURL: schema.StringAttribute{
 				Optional:            true,
 				MarkdownDescription: "Base URL for the GraphQL API to use. If not provided, the value is taken from the `BUILDKITE_GRAPHQL_URL` environment variable.",
+			},
+			SchemaKeyOAuthURL: schema.StringAttribute{
+				Optional:            true,
+				MarkdownDescription: "URL for the OAuth token endpoint to use when exchanging workload identity tokens. Defaults to `https://buildkite.com/oauth/token`. If not provided, the value is taken from the `BUILDKITE_OAUTH_URL` environment variable.",
 			},
 			SchemaKeyRestURL: schema.StringAttribute{
 				Optional:            true,
@@ -216,6 +256,38 @@ func (*terraformProvider) Schema(ctx context.Context, req provider.SchemaRequest
 				MarkdownDescription: "Maximum number of retry attempts for retryable HTTP requests. Defaults to 10. The waits between attempts count against the applicable `timeouts` value, so raising this alone does not necessarily produce more attempts.",
 			},
 			"timeouts": providerTimeoutsAttribute(ctx),
+		},
+		Blocks: map[string]schema.Block{
+			SchemaKeyWorkloadIdentity: schema.SingleNestedBlock{
+				MarkdownDescription: "Authenticate with [workload identity federation](https://buildkite.com/docs/apis/workload-identity-federation) by exchanging an OIDC token for a short-lived Buildkite API token and renewing it before it expires. Conflicts with `api_token` and `BUILDKITE_API_TOKEN`.",
+				Validators: []validator.Object{
+					objectvalidator.ConflictsWith(path.MatchRoot(SchemaKeyAPIToken)),
+				},
+				Attributes: map[string]schema.Attribute{
+					"client_id": schema.StringAttribute{
+						Optional:            true,
+						MarkdownDescription: "The Client ID of the Buildkite workload identity. If not provided, the value is taken from the `BUILDKITE_WORKLOAD_IDENTITY_CLIENT_ID` environment variable.",
+						Validators: []validator.String{
+							stringvalidator.LengthAtLeast(1),
+						},
+					},
+					"oidc_token_file": schema.StringAttribute{
+						Optional:            true,
+						MarkdownDescription: "Path to a file containing an OIDC token to exchange, re-read on every renewal. If not provided, the value is taken from the `BUILDKITE_OIDC_TOKEN_FILE` environment variable, or minted automatically from the Buildkite agent API when running inside a Buildkite job (`BUILDKITE_JOB_ID`).",
+						Validators: []validator.String{
+							stringvalidator.LengthAtLeast(1),
+						},
+					},
+					"scopes": schema.SetAttribute{
+						Optional:            true,
+						ElementType:         types.StringType,
+						MarkdownDescription: "API token scopes to request when exchanging the OIDC token. Must be a subset of the workload identity's `grantable_token_scopes`. If not provided, the workload identity's `default_token_scopes` are used.",
+						Validators: []validator.Set{
+							setvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1)),
+						},
+					},
+				},
+			},
 		},
 	}
 }

@@ -16,6 +16,14 @@ provider "buildkite" {
   # api_token = ""
 }
 
+# Or authenticate in a Buildkite job with workload identity federation
+provider "buildkite" {
+  organization = "acme-inc"
+  workload_identity {
+    client_id = "YOUR_CLIENT_ID"
+  }
+}
+
 # Add a pipeline
 resource "buildkite_pipeline" "pipeline" {
   # ...

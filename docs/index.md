@@ -30,6 +30,14 @@ provider "buildkite" {
   # api_token = ""
 }
 
+# Or authenticate in a Buildkite job with workload identity federation
+provider "buildkite" {
+  organization = "acme-inc"
+  workload_identity {
+    client_id = "YOUR_CLIENT_ID"
+  }
+}
+
 # Add a pipeline
 resource "buildkite_pipeline" "pipeline" {
   # ...
@@ -41,13 +49,15 @@ resource "buildkite_pipeline" "pipeline" {
 
 ### Optional
 
-- `api_token` (String, Sensitive) API token with GraphQL access and `write_pipelines`, `read_pipelines`, `write_suites`, `read_notification_services`, `write_notification_services`, `read_organization_settings`, `write_organization_settings`, `read_clusters`, and `write_clusters` REST API scopes. The `buildkite_organization` resource and data source both read the organization API settings endpoint, so both need `read_organization_settings`; only the resource needs `write_organization_settings`. The `buildkite_cluster_agent_image` resource needs both `read_clusters` and `write_clusters`; its data source needs only `read_clusters`. Both require permission to manage the cluster. The `buildkite_workload_identity` resource needs `read_workload_identities`, `write_workload_identities`, and `delete_workload_identities`, and an organization administrator's token. You can generate a token from [your settings page](https://buildkite.com/user/api-access-tokens/new?description=terraform&scopes[]=write_pipelines&scopes[]=write_suites&scopes[]=read_pipelines&scopes[]=read_notification_services&scopes[]=write_notification_services&scopes[]=read_organization_settings&scopes[]=write_organization_settings&scopes[]=read_clusters&scopes[]=write_clusters&scopes[]=graphql). If not provided, the value is taken from the `BUILDKITE_API_TOKEN` environment variable.
+- `api_token` (String, Sensitive) API token with GraphQL access and `write_pipelines`, `read_pipelines`, `write_suites`, `read_notification_services`, `write_notification_services`, `read_organization_settings`, `write_organization_settings`, `read_clusters`, and `write_clusters` REST API scopes. The `buildkite_organization` resource and data source both read the organization API settings endpoint, so both need `read_organization_settings`; only the resource needs `write_organization_settings`. The `buildkite_cluster_agent_image` resource needs both `read_clusters` and `write_clusters`; its data source needs only `read_clusters`. Both require permission to manage the cluster. The `buildkite_workload_identity` resource needs `read_workload_identities`, `write_workload_identities`, and `delete_workload_identities`, and an organization administrator's token. You can generate a token from [your settings page](https://buildkite.com/user/api-access-tokens/new?description=terraform&scopes[]=write_pipelines&scopes[]=write_suites&scopes[]=read_pipelines&scopes[]=read_notification_services&scopes[]=write_notification_services&scopes[]=read_organization_settings&scopes[]=write_organization_settings&scopes[]=read_clusters&scopes[]=write_clusters&scopes[]=graphql). If not provided, the value is taken from the `BUILDKITE_API_TOKEN` environment variable. Conflicts with `workload_identity`.
 - `archive_pipeline_on_delete` (Boolean) Enable this to archive pipelines when destroying the resource. This is opposed to completely deleting pipelines.
 - `graphql_url` (String) Base URL for the GraphQL API to use. If not provided, the value is taken from the `BUILDKITE_GRAPHQL_URL` environment variable.
 - `max_retries` (Number) Maximum number of retry attempts for retryable HTTP requests. Defaults to 10. The waits between attempts count against the applicable `timeouts` value, so raising this alone does not necessarily produce more attempts.
+- `oauth_url` (String) URL for the OAuth token endpoint to use when exchanging workload identity tokens. Defaults to `https://buildkite.com/oauth/token`. If not provided, the value is taken from the `BUILDKITE_OAUTH_URL` environment variable.
 - `organization` (String) The Buildkite organization slug. This can be found on the [settings](https://buildkite.com/organizations/~/settings) page. If not provided, the value is taken from the `BUILDKITE_ORGANIZATION_SLUG` environment variable.
 - `rest_url` (String) Base URL for the REST API to use. If not provided, the value is taken from the `BUILDKITE_REST_URL` environment variable.
 - `timeouts` (Attributes) Time limits for each kind of operation. Each defaults to 3 minutes when unset. A value of `"0s"` or a negative duration is treated as unset, so the default applies. (see [below for nested schema](#nestedatt--timeouts))
+- `workload_identity` (Block, Optional) Authenticate with [workload identity federation](https://buildkite.com/docs/apis/workload-identity-federation) by exchanging an OIDC token for a short-lived Buildkite API token and renewing it before it expires. Conflicts with `api_token` and `BUILDKITE_API_TOKEN`. (see [below for nested schema](#nestedblock--workload_identity))
 
 <a id="nestedatt--timeouts"></a>
 ### Nested Schema for `timeouts`
@@ -58,6 +68,16 @@ Optional:
 - `delete` (String) A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as "30s" or "2h45m". Valid time units are "s" (seconds), "m" (minutes), "h" (hours). Setting a timeout for a Delete operation is only applicable if changes are saved into state before the destroy operation occurs.
 - `read` (String) A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as "30s" or "2h45m". Valid time units are "s" (seconds), "m" (minutes), "h" (hours). Read operations occur during any refresh or planning operation when refresh is enabled.
 - `update` (String) A string that can be [parsed as a duration](https://pkg.go.dev/time#ParseDuration) consisting of numbers and unit suffixes, such as "30s" or "2h45m". Valid time units are "s" (seconds), "m" (minutes), "h" (hours).
+
+
+<a id="nestedblock--workload_identity"></a>
+### Nested Schema for `workload_identity`
+
+Optional:
+
+- `client_id` (String) The Client ID of the Buildkite workload identity. If not provided, the value is taken from the `BUILDKITE_WORKLOAD_IDENTITY_CLIENT_ID` environment variable.
+- `oidc_token_file` (String) Path to a file containing an OIDC token to exchange, re-read on every renewal. If not provided, the value is taken from the `BUILDKITE_OIDC_TOKEN_FILE` environment variable, or minted automatically from the Buildkite agent API when running inside a Buildkite job (`BUILDKITE_JOB_ID`).
+- `scopes` (Set of String) API token scopes to request when exchanging the OIDC token. Must be a subset of the workload identity's `grantable_token_scopes`. If not provided, the workload identity's `default_token_scopes` are used.
 
 ## When an operation fails partway
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Features
+
+* Add `workload_identity` provider block (`client_id`, `oidc_token_file`, `scopes`, and `oauth_url`) to authenticate with Buildkite workload identity federation and renew short-lived API tokens before they expire. Inside a Buildkite job, the provider mints job OIDC tokens automatically from the agent API when `oidc_token_file` is omitted.
+
 ### Fixed
 
 * `buildkite_organization_membership` now sends the required trigger choice when removing an active member. Set `disable_triggers_on_destroy` to `true` or `false` and run `terraform apply` before removing or replacing the resource. Downgrades and pending invitation revocations don't require this setting.

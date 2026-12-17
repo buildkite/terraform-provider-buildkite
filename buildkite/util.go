@@ -57,6 +57,10 @@ func isResourceNotFoundError(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return false
 	}
+	var tokenErr *tokenSourceError
+	if errors.As(err, &tokenErr) {
+		return false
+	}
 	var apiErr *apiError
 	if errors.As(err, &apiErr) {
 		// The status field is authoritative for REST failures: the body is never rendered into the
@@ -147,6 +151,10 @@ func isTransientError(err error) bool {
 	// whole operation on top of those attempts, creates included.
 	var apiErr *apiError
 	if errors.As(err, &apiErr) {
+		return false
+	}
+	var tokenErr *tokenSourceError
+	if errors.As(err, &tokenErr) {
 		return false
 	}
 	var errList gqlerror.List
