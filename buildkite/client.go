@@ -21,7 +21,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
 	"github.com/shurcooL/graphql"
-	"golang.org/x/oauth2"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -44,20 +43,20 @@ type Client struct {
 }
 
 type clientConfig struct {
-	org         string
-	apiToken    string
-	tokenSource oauth2.TokenSource
-	graphqlURL  string
-	restURL     string
-	userAgent   string
-	timeouts    timeouts.Value
-	maxRetries  int
+	org        string
+	apiToken   string
+	tokenFunc  func(context.Context) (string, error)
+	graphqlURL string
+	restURL    string
+	userAgent  string
+	timeouts   timeouts.Value
+	maxRetries int
 }
 
 type headerRoundTripper struct {
-	next        http.RoundTripper
-	Header      http.Header
-	tokenSource oauth2.TokenSource
+	next      http.RoundTripper
+	Header    http.Header
+	tokenFunc func(context.Context) (string, error)
 }
 
 // GetOrganizationID resolves and caches the organization ID. Concurrent callers share one in-flight
@@ -258,7 +257,7 @@ func NewClient(config *clientConfig) *Client {
 	readTimeout = effectiveTimeout(readTimeout)
 
 	commonHeaders := make(http.Header)
-	if config.tokenSource == nil {
+	if config.tokenFunc == nil {
 		commonHeaders.Set("Authorization", "Bearer "+config.apiToken)
 	}
 	commonHeaders.Set("User-Agent", config.userAgent)
@@ -377,7 +376,7 @@ func NewClient(config *clientConfig) *Client {
 		restRetryClient.HTTPClient.Timeout = readTimeout
 	}
 	// Add auth headers to the underlying transport of the REST retry client
-	restRetryClient.HTTPClient.Transport = newHeaderRoundTripper(restRetryClient.HTTPClient.Transport, commonHeaders, config.tokenSource)
+	restRetryClient.HTTPClient.Transport = newHeaderRoundTripper(restRetryClient.HTTPClient.Transport, commonHeaders, config.tokenFunc)
 	restHttpClient := restRetryClient.StandardClient()
 
 	// GraphQL Client Setup. Note it gets no ErrorHandler: see restErrorHandler above before adding one.
@@ -392,7 +391,7 @@ func NewClient(config *clientConfig) *Client {
 		graphqlRetryClient.HTTPClient.Timeout = readTimeout
 	}
 	// Add auth headers to the underlying transport of the GraphQL retry client
-	graphqlRetryClient.HTTPClient.Transport = newHeaderRoundTripper(graphqlRetryClient.HTTPClient.Transport, commonHeaders, config.tokenSource)
+	graphqlRetryClient.HTTPClient.Transport = newHeaderRoundTripper(graphqlRetryClient.HTTPClient.Transport, commonHeaders, config.tokenFunc)
 	graphqlHttpClient := graphqlRetryClient.StandardClient()
 
 	graphqlClient := graphql.NewClient(config.graphqlURL, graphqlHttpClient)
@@ -452,26 +451,20 @@ func (c boundedGraphQLClient) MakeRequest(ctx context.Context, req *genqlient.Re
 	return err
 }
 
-func newHeaderRoundTripper(next http.RoundTripper, header http.Header, tokenSource oauth2.TokenSource) *headerRoundTripper {
+func newHeaderRoundTripper(next http.RoundTripper, header http.Header, tokenFunc func(context.Context) (string, error)) *headerRoundTripper {
 	if next == nil {
 		next = http.DefaultTransport
 	}
 	return &headerRoundTripper{
-		next:        next,
-		Header:      header,
-		tokenSource: tokenSource,
+		next:      next,
+		Header:    header,
+		tokenFunc: tokenFunc,
 	}
 }
 
 func (rt *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if rt.tokenSource != nil {
-		if err := req.Context().Err(); err != nil {
-			if req.Body != nil {
-				_ = req.Body.Close()
-			}
-			return nil, err
-		}
-		tok, err := rt.tokenSource.Token()
+	if rt.tokenFunc != nil {
+		tok, err := rt.tokenFunc(req.Context())
 		if err != nil {
 			if req.Body != nil {
 				_ = req.Body.Close()
@@ -479,7 +472,9 @@ func (rt *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 			return nil, &tokenSourceError{err: err}
 		}
 		req = req.Clone(req.Context())
-		tok.SetAuthHeader(req)
+		if !isCrossOriginRedirect(req) {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
 	}
 	if rt.Header != nil {
 		for k, v := range rt.Header {
@@ -487,6 +482,14 @@ func (rt *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		}
 	}
 	return rt.next.RoundTrip(req)
+}
+
+func isCrossOriginRedirect(req *http.Request) bool {
+	if req.Response == nil || req.Response.Request == nil {
+		return false
+	}
+	prev := req.Response.Request.URL
+	return req.URL.Scheme != prev.Scheme || req.URL.Host != prev.Host
 }
 
 // Enough to carry an API error message without letting an unexpected payload into an error string.

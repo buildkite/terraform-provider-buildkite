@@ -10,7 +10,6 @@ import (
 
 	"github.com/MakeNowJust/heredoc"
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
-	"github.com/hashicorp/terraform-plugin-framework-validators/objectvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -39,7 +38,6 @@ const (
 	SchemaKeyOrganization     = "organization"
 	SchemaKeyAPIToken         = "api_token"
 	SchemaKeyGraphqlURL       = "graphql_url"
-	SchemaKeyOAuthURL         = "oauth_url"
 	SchemaKeyRestURL          = "rest_url"
 	SchemaKeyWorkloadIdentity = "workload_identity"
 )
@@ -77,7 +75,6 @@ func (tf *terraformProvider) Configure(ctx context.Context, req provider.Configu
 
 	apiToken := os.Getenv("BUILDKITE_API_TOKEN")
 	graphqlUrl := defaultGraphqlEndpoint
-	oauthURL := defaultOAuthEndpoint
 	organization := getenv("BUILDKITE_ORGANIZATION_SLUG")
 	restURL := defaultRestEndpoint
 
@@ -88,11 +85,6 @@ func (tf *terraformProvider) Configure(ctx context.Context, req provider.Configu
 		graphqlUrl = data.GraphqlUrl.ValueString()
 	} else if v, ok := os.LookupEnv("BUILDKITE_GRAPHQL_URL"); ok {
 		graphqlUrl = v
-	}
-	if data.OAuthURL.ValueString() != "" {
-		oauthURL = data.OAuthURL.ValueString()
-	} else if v, ok := os.LookupEnv("BUILDKITE_OAUTH_URL"); ok {
-		oauthURL = v
 	}
 	if data.Organization.ValueString() != "" {
 		organization = data.Organization.ValueString()
@@ -110,20 +102,20 @@ func (tf *terraformProvider) Configure(ctx context.Context, req provider.Configu
 
 	apiToken = strings.TrimSpace(apiToken)
 	ua := userAgent("buildkite", tf.version, req.TerraformVersion)
-	tokenSource := configureWorkloadIdentity(ctx, data, apiToken, oauthURL, ua, &resp.Diagnostics)
+	tokenFunc := configureWorkloadIdentity(ctx, data, apiToken, ua, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	config := clientConfig{
-		apiToken:    apiToken,
-		tokenSource: tokenSource,
-		graphqlURL:  strings.TrimSpace(graphqlUrl),
-		org:         strings.TrimSpace(organization),
-		restURL:     strings.TrimSpace(restURL),
-		timeouts:    data.Timeouts,
-		userAgent:   ua,
-		maxRetries:  maxRetries,
+		apiToken:   apiToken,
+		tokenFunc:  tokenFunc,
+		graphqlURL: strings.TrimSpace(graphqlUrl),
+		org:        strings.TrimSpace(organization),
+		restURL:    strings.TrimSpace(restURL),
+		timeouts:   data.Timeouts,
+		userAgent:  ua,
+		maxRetries: maxRetries,
 	}
 	client := NewClient(&config)
 
@@ -239,7 +231,7 @@ func (*terraformProvider) Schema(ctx context.Context, req provider.SchemaRequest
 				Optional:            true,
 				MarkdownDescription: "Base URL for the GraphQL API to use. If not provided, the value is taken from the `BUILDKITE_GRAPHQL_URL` environment variable.",
 			},
-			SchemaKeyOAuthURL: schema.StringAttribute{
+			"oauth_url": schema.StringAttribute{
 				Optional:            true,
 				MarkdownDescription: "URL for the OAuth token endpoint to use when exchanging workload identity tokens. Defaults to `https://buildkite.com/oauth/token`. If not provided, the value is taken from the `BUILDKITE_OAUTH_URL` environment variable.",
 			},
@@ -260,15 +252,13 @@ func (*terraformProvider) Schema(ctx context.Context, req provider.SchemaRequest
 		Blocks: map[string]schema.Block{
 			SchemaKeyWorkloadIdentity: schema.SingleNestedBlock{
 				MarkdownDescription: "Authenticate with [workload identity federation](https://buildkite.com/docs/apis/workload-identity-federation) by exchanging an OIDC token for a short-lived Buildkite API token and renewing it before it expires. Conflicts with `api_token` and `BUILDKITE_API_TOKEN`.",
-				Validators: []validator.Object{
-					objectvalidator.ConflictsWith(path.MatchRoot(SchemaKeyAPIToken)),
-				},
 				Attributes: map[string]schema.Attribute{
 					"client_id": schema.StringAttribute{
 						Optional:            true,
 						MarkdownDescription: "The Client ID of the Buildkite workload identity. If not provided, the value is taken from the `BUILDKITE_WORKLOAD_IDENTITY_CLIENT_ID` environment variable.",
 						Validators: []validator.String{
 							stringvalidator.LengthAtLeast(1),
+							noSurroundingWhitespace(),
 						},
 					},
 					"oidc_token_file": schema.StringAttribute{
@@ -276,6 +266,7 @@ func (*terraformProvider) Schema(ctx context.Context, req provider.SchemaRequest
 						MarkdownDescription: "Path to a file containing an OIDC token to exchange, re-read on every renewal. If not provided, the value is taken from the `BUILDKITE_OIDC_TOKEN_FILE` environment variable, or minted automatically from the Buildkite agent API when running inside a Buildkite job (`BUILDKITE_JOB_ID`).",
 						Validators: []validator.String{
 							stringvalidator.LengthAtLeast(1),
+							noSurroundingWhitespace(),
 						},
 					},
 					"scopes": schema.SetAttribute{
@@ -283,7 +274,11 @@ func (*terraformProvider) Schema(ctx context.Context, req provider.SchemaRequest
 						ElementType:         types.StringType,
 						MarkdownDescription: "API token scopes to request when exchanging the OIDC token. Must be a subset of the workload identity's `grantable_token_scopes`. If not provided, the workload identity's `default_token_scopes` are used.",
 						Validators: []validator.Set{
-							setvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1)),
+							setvalidator.NoNullValues(),
+							setvalidator.ValueStringsAre(
+								stringvalidator.LengthAtLeast(1),
+								noSurroundingWhitespace(),
+							),
 						},
 					},
 				},
