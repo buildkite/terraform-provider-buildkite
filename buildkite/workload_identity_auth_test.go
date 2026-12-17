@@ -728,7 +728,7 @@ func TestWorkloadIdentityConcurrencyAndContextDeadlines(t *testing.T) {
 	})
 }
 
-func TestWorkloadIdentityRetryRefusalsAndRedirects(t *testing.T) {
+func TestWorkloadIdentityRetryAndRefusals(t *testing.T) {
 	clearWorkloadIdentityEnv(t)
 
 	t.Run("transient 429 and per-attempt HTTP timeouts re-read oidc_token_file on each retry", func(t *testing.T) {
@@ -795,13 +795,7 @@ func TestWorkloadIdentityRetryRefusalsAndRedirects(t *testing.T) {
 		}
 	})
 
-	t.Run("refusal and redirect statuses are classified as non-retryable", func(t *testing.T) {
-		if isRetryableTokenError(&tokenHTTPError{statusCode: http.StatusMovedPermanently}) {
-			t.Error("301 should not be retryable")
-		}
-		if isRetryableTokenError(&tokenHTTPError{statusCode: http.StatusTemporaryRedirect}) {
-			t.Error("307 should not be retryable")
-		}
+	t.Run("refusal statuses are classified as non-retryable", func(t *testing.T) {
 		if isRetryableTokenError(&tokenHTTPError{statusCode: http.StatusBadRequest}) {
 			t.Error("400 should not be retryable")
 		}
@@ -828,78 +822,6 @@ func TestWorkloadIdentityRetryRefusalsAndRedirects(t *testing.T) {
 		}
 		if !isRetryableTokenError(&tokenHTTPError{statusCode: http.StatusServiceUnavailable}) {
 			t.Error("503 should be retryable")
-		}
-	})
-
-	t.Run("redirects do not replay OIDC assertions or leak bearer tokens cross-origin", func(t *testing.T) {
-		tokenFile := filepath.Join(t.TempDir(), "oidc.jwt")
-		if err := os.WriteFile(tokenFile, []byte("secret-oidc-jwt\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		var targetSawBody, targetSawAuth atomic.Bool
-		redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			body, _ := io.ReadAll(r.Body)
-			if strings.Contains(string(body), "secret-oidc-jwt") {
-				targetSawBody.Store(true)
-			}
-			if r.Header.Get("Authorization") != "" {
-				targetSawAuth.Store(true)
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"ok":true}`))
-		}))
-		defer redirectTarget.Close()
-
-		var oauthRedirectCalls atomic.Int32
-		oauthRedirectServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			oauthRedirectCalls.Add(1)
-			http.Redirect(w, r, redirectTarget.URL+"/steal", http.StatusTemporaryRedirect)
-		}))
-		defer oauthRedirectServer.Close()
-
-		redirectSrc, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, oauthRedirectServer.URL+"/oauth/token", "", nil, 0, DefaultTimeout)
-		if err != nil {
-			t.Fatal(err)
-		}
-		redirectSrc.backoff = time.Millisecond
-		if _, err := redirectSrc.Token(t.Context()); err == nil || !strings.Contains(err.Error(), "status: 307") {
-			t.Fatalf("redirected OAuth Token() = %v, want status 307 error", err)
-		}
-		if oauthRedirectCalls.Load() != 1 {
-			t.Errorf("oauthRedirectCalls = %d, want 1", oauthRedirectCalls.Load())
-		}
-		if targetSawBody.Load() {
-			t.Error("307 redirect replayed OIDC client_assertion to cross-origin target")
-		}
-
-		apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/oauth/token" {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"access_token":"bkwi_sensitive","expires_in":600}`))
-				return
-			}
-			http.Redirect(w, r, redirectTarget.URL+"/redirected", http.StatusFound)
-		}))
-		defer apiServer.Close()
-
-		apiSrc, err := newWorkloadIdentityTokenSource("bkwi_client", tokenFile, apiServer.URL+"/oauth/token", "", nil, 0, DefaultTimeout)
-		if err != nil {
-			t.Fatal(err)
-		}
-		client := NewClient(&clientConfig{
-			org:        "acme",
-			tokenFunc:  apiSrc.Token,
-			graphqlURL: apiServer.URL + "/graphql",
-			restURL:    apiServer.URL,
-			maxRetries: 1,
-		})
-		var out map[string]any
-		if err := client.makeRequest(t.Context(), http.MethodGet, "/v2/test", nil, &out); err != nil {
-			t.Fatalf("redirected API call failed: %v", err)
-		}
-		if targetSawAuth.Load() {
-			t.Error("cross-origin API redirect forwarded Authorization bearer token")
 		}
 	})
 

@@ -77,7 +77,7 @@ Optional:
 
 - `client_id` (String) The Client ID of the Buildkite workload identity. If not provided, the value is taken from the `BUILDKITE_WORKLOAD_IDENTITY_CLIENT_ID` environment variable.
 - `expires_in` (Number) Requested lifetime of the exchanged API token in seconds (`1` to `3600`), up to the workload identity's `max_token_ttl_seconds`. If not provided, the workload identity's maximum token lifetime is used.
-- `oidc_token_file` (String) Path to a file containing an OIDC token to exchange (optionally prefixed with `file://`), re-read on every renewal. If not provided, the value is taken from the `BUILDKITE_OIDC_TOKEN_FILE` environment variable, or requested automatically via `buildkite-agent api request-token` when running on `buildkite-agent` v4.23.0 or later (`BUILDKITE_JOB_ID`). On older agents or external CI runners, mint an OIDC token to a file and set this attribute.
+- `oidc_token_file` (String) Path to a file containing an OIDC token to exchange (optionally prefixed with `file://`), re-read on every renewal. If not provided, the value is taken from the `BUILDKITE_OIDC_TOKEN_FILE` environment variable, or requested automatically via `buildkite-agent api request-token` when running in a Buildkite job on `buildkite-agent` v4.23.0 or later. On older agents or external CI runners, mint an OIDC token to a file and set this attribute.
 - `scopes` (Set of String) API token scopes to request when exchanging the OIDC token. Must be a subset of the workload identity's `grantable_token_scopes`. If not provided, the workload identity's `default_token_scopes` are used.
 
 ## When an operation fails partway

@@ -201,13 +201,7 @@ func newWorkloadIdentityTokenSource(
 	slices.Sort(sortedScopes)
 
 	return &workloadIdentityTokenSource{
-		httpClient: &http.Client{
-			Timeout:   60 * time.Second,
-			Transport: http.DefaultTransport.(*http.Transport).Clone(),
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
+		httpClient:    &http.Client{Timeout: 60 * time.Second},
 		agentBin:      agentBin,
 		clientID:      clientID,
 		oidcTokenFile: oidcTokenFile,
@@ -527,9 +521,6 @@ func isRetryableTokenError(err error) bool {
 	}
 	var httpErr *tokenHTTPError
 	if errors.As(err, &httpErr) {
-		if httpErr.statusCode < 400 {
-			return false
-		}
 		switch httpErr.statusCode {
 		case http.StatusBadRequest,
 			http.StatusUnauthorized,

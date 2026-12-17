@@ -265,7 +265,7 @@ func (*terraformProvider) Schema(ctx context.Context, req provider.SchemaRequest
 					},
 					"oidc_token_file": schema.StringAttribute{
 						Optional:            true,
-						MarkdownDescription: "Path to a file containing an OIDC token to exchange (optionally prefixed with `file://`), re-read on every renewal. If not provided, the value is taken from the `BUILDKITE_OIDC_TOKEN_FILE` environment variable, or requested automatically via `buildkite-agent api request-token` when running on `buildkite-agent` v4.23.0 or later (`BUILDKITE_JOB_ID`). On older agents or external CI runners, mint an OIDC token to a file and set this attribute.",
+						MarkdownDescription: "Path to a file containing an OIDC token to exchange (optionally prefixed with `file://`), re-read on every renewal. If not provided, the value is taken from the `BUILDKITE_OIDC_TOKEN_FILE` environment variable, or requested automatically via `buildkite-agent api request-token` when running in a Buildkite job on `buildkite-agent` v4.23.0 or later. On older agents or external CI runners, mint an OIDC token to a file and set this attribute.",
 						Validators: []validator.String{
 							stringvalidator.LengthAtLeast(1),
 							noSurroundingWhitespace(),

@@ -472,9 +472,7 @@ func (rt *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 			return nil, &tokenSourceError{err: err}
 		}
 		req = req.Clone(req.Context())
-		if !isCrossOriginRedirect(req) {
-			req.Header.Set("Authorization", "Bearer "+tok)
-		}
+		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	if rt.Header != nil {
 		for k, v := range rt.Header {
@@ -482,14 +480,6 @@ func (rt *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		}
 	}
 	return rt.next.RoundTrip(req)
-}
-
-func isCrossOriginRedirect(req *http.Request) bool {
-	if req.Response == nil || req.Response.Request == nil {
-		return false
-	}
-	prev := req.Response.Request.URL
-	return req.URL.Scheme != prev.Scheme || req.URL.Host != prev.Host
 }
 
 // Enough to carry an API error message without letting an unexpected payload into an error string.
