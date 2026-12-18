@@ -13,6 +13,17 @@ description: |-
 ## Example Usage
 
 {{ tffile .ExampleFile }}
+
+To authenticate with [workload identity federation](https://buildkite.com/docs/apis/workload-identity-federation) inside a Buildkite job on `buildkite-agent` v4.23.0 or later:
+
+```terraform
+provider "buildkite" {
+  organization = "acme-inc"
+  workload_identity {
+    client_id = "YOUR_CLIENT_ID"
+  }
+}
+```
 {{- end }}
 
 {{ .SchemaMarkdown | trimspace }}

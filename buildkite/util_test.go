@@ -96,6 +96,11 @@ func TestIsResourceNotFoundError(t *testing.T) {
 			err:         fmt.Errorf("resource not found yet: %w", context.DeadlineExceeded),
 			shouldMatch: false,
 		},
+		{
+			name:        "token exchange 404 is not resource not found",
+			err:         fmt.Errorf("POST /v1: %w", &tokenSourceError{err: errors.New("Workload identity not found")}),
+			shouldMatch: false,
+		},
 	}
 
 	for _, tt := range tests {

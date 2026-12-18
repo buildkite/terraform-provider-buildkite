@@ -158,6 +158,11 @@ func TestRetryContextError(t *testing.T) {
 			err:           gqlerror.List{},
 			wantRetryable: false,
 		},
+		{
+			name:          "token exchange error is not retryable",
+			err:           &tokenSourceError{err: errors.New("Cluster creation is currently busy")},
+			wantRetryable: false,
+		},
 	}
 
 	for _, tt := range tests {

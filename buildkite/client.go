@@ -45,6 +45,7 @@ type Client struct {
 type clientConfig struct {
 	org        string
 	apiToken   string
+	tokenFunc  func(context.Context) (string, error)
 	graphqlURL string
 	restURL    string
 	userAgent  string
@@ -53,8 +54,9 @@ type clientConfig struct {
 }
 
 type headerRoundTripper struct {
-	next   http.RoundTripper
-	Header http.Header
+	next      http.RoundTripper
+	Header    http.Header
+	tokenFunc func(context.Context) (string, error)
 }
 
 // GetOrganizationID resolves and caches the organization ID. Concurrent callers share one in-flight
@@ -255,7 +257,9 @@ func NewClient(config *clientConfig) *Client {
 	readTimeout = effectiveTimeout(readTimeout)
 
 	commonHeaders := make(http.Header)
-	commonHeaders.Set("Authorization", "Bearer "+config.apiToken)
+	if config.tokenFunc == nil {
+		commonHeaders.Set("Authorization", "Bearer "+config.apiToken)
+	}
 	commonHeaders.Set("User-Agent", config.userAgent)
 
 	// Common Backoff strategy for retryable clients
@@ -302,6 +306,10 @@ func NewClient(config *clientConfig) *Client {
 
 		if err != nil {
 			capture.noteAttempt()
+			var tokenErr *tokenSourceError
+			if errors.As(err, &tokenErr) {
+				return false, nil
+			}
 			return retryablehttp.DefaultRetryPolicy(ctx, resp, err)
 		}
 		if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode >= 500 && resp.StatusCode < 600) {
@@ -368,7 +376,7 @@ func NewClient(config *clientConfig) *Client {
 		restRetryClient.HTTPClient.Timeout = readTimeout
 	}
 	// Add auth headers to the underlying transport of the REST retry client
-	restRetryClient.HTTPClient.Transport = newHeaderRoundTripper(restRetryClient.HTTPClient.Transport, commonHeaders)
+	restRetryClient.HTTPClient.Transport = newHeaderRoundTripper(restRetryClient.HTTPClient.Transport, commonHeaders, config.tokenFunc)
 	restHttpClient := restRetryClient.StandardClient()
 
 	// GraphQL Client Setup. Note it gets no ErrorHandler: see restErrorHandler above before adding one.
@@ -383,7 +391,7 @@ func NewClient(config *clientConfig) *Client {
 		graphqlRetryClient.HTTPClient.Timeout = readTimeout
 	}
 	// Add auth headers to the underlying transport of the GraphQL retry client
-	graphqlRetryClient.HTTPClient.Transport = newHeaderRoundTripper(graphqlRetryClient.HTTPClient.Transport, commonHeaders)
+	graphqlRetryClient.HTTPClient.Transport = newHeaderRoundTripper(graphqlRetryClient.HTTPClient.Transport, commonHeaders, config.tokenFunc)
 	graphqlHttpClient := graphqlRetryClient.StandardClient()
 
 	graphqlClient := graphql.NewClient(config.graphqlURL, graphqlHttpClient)
@@ -443,17 +451,29 @@ func (c boundedGraphQLClient) MakeRequest(ctx context.Context, req *genqlient.Re
 	return err
 }
 
-func newHeaderRoundTripper(next http.RoundTripper, header http.Header) *headerRoundTripper {
+func newHeaderRoundTripper(next http.RoundTripper, header http.Header, tokenFunc func(context.Context) (string, error)) *headerRoundTripper {
 	if next == nil {
 		next = http.DefaultTransport
 	}
 	return &headerRoundTripper{
-		next:   next,
-		Header: header,
+		next:      next,
+		Header:    header,
+		tokenFunc: tokenFunc,
 	}
 }
 
 func (rt *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if rt.tokenFunc != nil {
+		tok, err := rt.tokenFunc(req.Context())
+		if err != nil {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, &tokenSourceError{err: err}
+		}
+		req = req.Clone(req.Context())
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
 	if rt.Header != nil {
 		for k, v := range rt.Header {
 			req.Header[k] = v
