@@ -6,6 +6,8 @@
 
 * Add `workload_identity` provider block (`client_id`, `oidc_token_file`, `scopes`, and `lifetime`) and `oauth_url` provider attribute to authenticate with Buildkite workload identity federation and renew short-lived API tokens before they expire. Inside a Buildkite job on `buildkite-agent` 4.23.0 or later, the provider requests tokens automatically via `buildkite-agent api request-token` when `oidc_token_file` is omitted; older agents and external CI runners can pass a pre-minted token via `oidc_token_file`.
 
+## [1.54.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.53.0...v1.54.0)
+
 ### Changed
 
 * The preview Releases `buildkite_deployable` resource now requires `type`, either `generic` or `oci_image`, because the API requires it to create a Deployable. Add `type = "generic"` to existing Deployables. Changing the type requires replacement and a new name.
