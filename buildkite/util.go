@@ -232,9 +232,10 @@ func GetTeamID(slug string, client *Client) (string, error) {
 	return id, nil
 }
 
+var uuidRegex = regexp.MustCompile("^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
+
 func isUUID(uuid string) bool {
-	r := regexp.MustCompile("^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
-	return r.MatchString(uuid)
+	return uuidRegex.MatchString(uuid)
 }
 
 func getenv(key string) string {
