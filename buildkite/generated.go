@@ -5157,6 +5157,7 @@ type __createClusterInput struct {
 	Emoji                   *string `json:"emoji"`
 	Color                   *string `json:"color"`
 	AgentTracingServiceUuid *string `json:"agentTracingServiceUuid,omitempty"`
+	HostedGitMirrorEnabled  *bool   `json:"hostedGitMirrorEnabled,omitempty"`
 }
 
 // GetOrganizationId returns __createClusterInput.OrganizationId, and is useful for accessing the field via an interface.
@@ -5176,6 +5177,9 @@ func (v *__createClusterInput) GetColor() *string { return v.Color }
 
 // GetAgentTracingServiceUuid returns __createClusterInput.AgentTracingServiceUuid, and is useful for accessing the field via an interface.
 func (v *__createClusterInput) GetAgentTracingServiceUuid() *string { return v.AgentTracingServiceUuid }
+
+// GetHostedGitMirrorEnabled returns __createClusterInput.HostedGitMirrorEnabled, and is useful for accessing the field via an interface.
+func (v *__createClusterInput) GetHostedGitMirrorEnabled() *bool { return v.HostedGitMirrorEnabled }
 
 // __createClusterQueueInput is used internally by genqlient
 type __createClusterQueueInput struct {
@@ -30847,8 +30851,8 @@ func createCacheRegistry(
 
 // The mutation executed by createCluster.
 const createCluster_Operation = `
-mutation createCluster ($organizationId: ID!, $name: String!, $description: String, $emoji: String, $color: String, $agentTracingServiceUuid: String) {
-	clusterCreate(input: {organizationId:$organizationId,name:$name,description:$description,emoji:$emoji,color:$color,agentTracingServiceUuid:$agentTracingServiceUuid}) {
+mutation createCluster ($organizationId: ID!, $name: String!, $description: String, $emoji: String, $color: String, $agentTracingServiceUuid: String, $hostedGitMirrorEnabled: Boolean) {
+	clusterCreate(input: {organizationId:$organizationId,name:$name,description:$description,emoji:$emoji,color:$color,agentTracingServiceUuid:$agentTracingServiceUuid,hostedGitMirrorEnabled:$hostedGitMirrorEnabled}) {
 		clientMutationId
 		cluster {
 			... ClusterFields
@@ -30881,6 +30885,7 @@ func createCluster(
 	emoji *string,
 	color *string,
 	agentTracingServiceUuid *string,
+	hostedGitMirrorEnabled *bool,
 ) (data_ *createClusterResponse, err_ error) {
 	req_ := &graphql.Request{
 		OpName: "createCluster",
@@ -30892,6 +30897,7 @@ func createCluster(
 			Emoji:                   emoji,
 			Color:                   color,
 			AgentTracingServiceUuid: agentTracingServiceUuid,
+			HostedGitMirrorEnabled:  hostedGitMirrorEnabled,
 		},
 	}
 

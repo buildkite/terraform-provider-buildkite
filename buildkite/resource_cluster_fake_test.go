@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -46,8 +47,8 @@ type fakeClusterAPI struct {
 	// unmanaged answers REST reads the way the API does for a token that cannot manage the cluster:
 	// without the hosted cache settings
 	unmanaged bool
-	// createStatus, when set, refuses the REST cluster POST.
-	createStatus int
+	// Raw JSON for each create, with an empty string for an omitted preference.
+	createMirrors []string
 	// readStatus, when set, fails REST reads with that status: 403 is a token without the read_clusters
 	// scope, 404 a cluster outside the provider's organization, and 429 the REST rate limit
 	readStatus int
@@ -79,44 +80,6 @@ func (a *fakeClusterAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/graphql":
 		a.graphql(w, r)
-	case "/v2/organizations/acme/clusters":
-		var create struct {
-			Name        string          `json:"name"`
-			Description *string         `json:"description"`
-			Emoji       *string         `json:"emoji"`
-			Color       *string         `json:"color"`
-			Tracing     json.RawMessage `json:"agent_tracing_service_uuid"`
-			Mirror      *bool           `json:"hosted_git_mirror_enabled"`
-		}
-		decoder := json.NewDecoder(r.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&create); err != nil || r.Method != http.MethodPost || create.Mirror == nil {
-			a.t.Errorf("expected POST with an explicit mirror preference, got %s %+v: %v", r.Method, create, err)
-			http.Error(w, "invalid cluster", http.StatusUnprocessableEntity)
-			return
-		}
-		a.writes = append(a.writes, fakeClusterWrite{operation: "POST", tracingService: string(create.Tracing)})
-		switch a.createStatus {
-		case http.StatusForbidden:
-			http.Error(w, `{"message":"Token lacks write_clusters scope"}`, a.createStatus)
-			return
-		case http.StatusUnprocessableEntity:
-			http.Error(w, `{"message":"Name has already been taken"}`, a.createStatus)
-			return
-		}
-		if create.Tracing != nil {
-			if a.tracingDisabled {
-				http.Error(w, `{"message":"Agent tracing configuration is not enabled"}`, http.StatusForbidden)
-				return
-			}
-			if err := json.Unmarshal(create.Tracing, &a.tracingService); err != nil {
-				a.t.Error(err)
-			}
-		}
-		a.exists, a.gitMirror = true, *create.Mirror
-		a.name, a.description, a.emoji, a.color = create.Name, create.Description, create.Emoji, create.Color
-		w.WriteHeader(http.StatusCreated)
-		a.rest(w, r)
 	case "/v2/organizations/acme/clusters/" + fakeClusterUUID:
 		a.rest(w, r)
 	case "/v2/organizations/acme/clusters/" + fakeClusterUUID + "/maintainers":
@@ -169,7 +132,15 @@ func (a *fakeClusterAPI) graphql(w http.ResponseWriter, r *http.Request) {
 		field := "clusterUpdate"
 		if body.OperationName == "createCluster" {
 			field = "clusterCreate"
-			a.gitMirror = true
+			mirror := string(body.Variables["hostedGitMirrorEnabled"])
+			a.createMirrors = append(a.createMirrors, mirror)
+			a.gitMirror = mirror != "false"
+			if err := json.Unmarshal(body.Variables["emoji"], &a.emoji); err != nil {
+				a.t.Error(err)
+			}
+			if err := json.Unmarshal(body.Variables["color"], &a.color); err != nil {
+				a.t.Error(err)
+			}
 		}
 		response = fmt.Sprintf(`{"data":{%q:{"clientMutationId":null,"cluster":%s}}}`, field, a.clusterJSON())
 	case "getNode":
@@ -871,7 +842,7 @@ func TestUnitBuildkiteClusterCreatesWithGitMirrorAndTracing(t *testing.T) {
 					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
-					api.checkLastWrite("POST", fakeTracingServiceA),
+					api.checkLastWrite("createCluster", fakeTracingServiceA),
 					api.checkPatches(),
 					resource.TestCheckResourceAttr(name, "id", fakeClusterGraphQLID),
 					resource.TestCheckResourceAttr(name, "uuid", fakeClusterUUID),
@@ -881,45 +852,21 @@ func TestUnitBuildkiteClusterCreatesWithGitMirrorAndTracing(t *testing.T) {
 			{ResourceName: name, ImportState: true, ImportStateVerify: true},
 		},
 	})
+	if !slices.Equal(api.createMirrors, []string{"true"}) {
+		t.Fatalf("hostedGitMirrorEnabled = %q, want explicit true", api.createMirrors)
+	}
 }
 
-func TestUnitBuildkiteClusterRESTCreateRefused(t *testing.T) {
+func TestUnitBuildkiteClusterCreateRefused(t *testing.T) {
 	server, api := newFakeClusterAPI(t)
 	api.tracingDisabled = true
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: protoV6ProviderFactories(),
 		Steps: []resource.TestStep{{
 			Config:      fakeClusterConfig(server, fmt.Sprintf("hosted_git_mirror_enabled = false\nagent_tracing_service_uuid = %q", fakeTracingServiceA)),
-			ExpectError: regexp.MustCompile(`(?s)status: 403.*Agent\s+tracing configuration is not enabled.*write_clusters`),
+			ExpectError: regexp.MustCompile(`Agent\s+tracing configuration is not enabled`),
 		}},
 	})
-}
-
-func TestUnitBuildkiteClusterRESTCreateDoesNotFallBackToGraphQL(t *testing.T) {
-	for _, tc := range []struct {
-		status  int
-		message string
-	}{
-		{http.StatusForbidden, `Token\s+lacks\s+write_clusters\s+scope`},
-		{http.StatusUnprocessableEntity, `Name\s+has\s+already\s+been\s+taken`},
-	} {
-		t.Run(http.StatusText(tc.status), func(t *testing.T) {
-			server, api := newFakeClusterAPI(t)
-			api.createStatus = tc.status
-			resource.UnitTest(t, resource.TestCase{
-				ProtoV6ProviderFactories: protoV6ProviderFactories(),
-				Steps: []resource.TestStep{{
-					Config:      fakeClusterConfig(server, `hosted_git_mirror_enabled = false`),
-					ExpectError: regexp.MustCompile(fmt.Sprintf(`(?s)status: %d.*%s`, tc.status, tc.message)),
-				}},
-			})
-			api.mu.Lock()
-			defer api.mu.Unlock()
-			if len(api.writes) != 1 || api.writes[0].operation != "POST" {
-				t.Fatalf("cluster writes = %v, want only the refused REST POST", api.writes)
-			}
-		})
-	}
 }
 
 func TestUnitBuildkiteClusterGitMirrorReplacement(t *testing.T) {
@@ -942,7 +889,7 @@ func TestUnitBuildkiteClusterGitMirrorReplacement(t *testing.T) {
 				Config:           config(false, "hosted_git_mirror_enabled = terraform_data.flag.output"),
 				ConfigPlanChecks: replacement,
 				Check: resource.ComposeAggregateTestCheckFunc(
-					api.checkLastWrite("POST", ""),
+					api.checkLastWrite("createCluster", ""),
 					resource.TestCheckResourceAttr(name, "hosted_git_mirror_enabled", "false"),
 				),
 			},
@@ -957,6 +904,9 @@ func TestUnitBuildkiteClusterGitMirrorReplacement(t *testing.T) {
 			},
 		},
 	})
+	if !slices.Equal(api.createMirrors, []string{"", "false", ""}) {
+		t.Fatalf("hostedGitMirrorEnabled = %q, want omitted, false, omitted", api.createMirrors)
+	}
 }
 
 // The mirror opt-out must reach the API before the first hosted queue without a PATCH.
@@ -976,7 +926,7 @@ func TestUnitBuildkiteClusterCreatesWithHostedCacheSettingsDisabled(t *testing.T
 					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
-					api.checkLastWrite("POST", ""),
+					api.checkLastWrite("createCluster", ""),
 					resource.TestCheckResourceAttr(name, "hosted_git_mirror_enabled", "false"),
 					resource.TestCheckResourceAttr(name, "hosted_container_cache_enabled", "false"),
 					api.checkPatches(),
