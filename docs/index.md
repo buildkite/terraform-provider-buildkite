@@ -95,6 +95,8 @@ terraform untaint buildkite_pipeline.example
 
 Clearing the mark matters more when the provider is configured with `archive_pipeline_on_delete`. Replacing a pipeline then archives it rather than deleting it, and an archived pipeline keeps its name, which must be unique within the organization, so the recreate that follows fails.
 
+If Buildkite creates a `buildkite_pipeline_webhook`, `buildkite_registry`, or `buildkite_organization_rule` but returns incomplete details, the provider tries to recover them during the same apply. If recovery fails, check the plan before applying again. Terraform may propose replacing the resource. If the provider couldn't identify a registry, verify its slug in Buildkite and import it with `terraform import buildkite_registry.example <slug>`.
+
 A `buildkite_cluster_queue` that is being unpaused stays paused if the apply does not reach the end. Dispatch is resumed only once the rest of the update has applied, so that a queue never picks up jobs against a configuration that is half applied. Run the apply again to resume it.
 
 Creating a `buildkite_organization` is the exception, and records nothing when it fails. The resource applies settings to an organization that already exists rather than creating one, and every step compares before it mutates, so the apply can simply be run again. Updating one records what applied, like the resources above. When a create writes the organization's API settings, such as the API IP allowlist, and then fails to set two-factor enforcement, the provider warns that those API settings are in place but unrecorded; applying again writes only what still differs, then retries two-factor enforcement.

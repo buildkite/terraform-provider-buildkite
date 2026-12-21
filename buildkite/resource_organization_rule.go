@@ -134,7 +134,7 @@ func (organizationRuleResource) Schema(ctx context.Context, req resource.SchemaR
 }
 
 func (or *organizationRuleResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan, state organizationRuleResourceModel
+	var plan organizationRuleResourceModel
 
 	diags := req.Plan.Get(ctx, &plan)
 	resp.Diagnostics.Append(diags...)
@@ -175,20 +175,19 @@ func (or *organizationRuleResource) Create(ctx context.Context, req resource.Cre
 		return
 	}
 
-	// Obtain the source and target UUIDs of the created organization rule based on the API response.
-	sourceUUID, targetUUID, err := obtainCreationUUIDs(r)
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to create organization rule",
-			fmt.Sprintf("Unable to obtain source/target UUIDs: %s ", err.Error()),
-		)
+	rule := r.RuleCreate.Rule.OrganizationRuleFields
+	if rule.Id == "" {
+		resp.Diagnostics.AddError("Missing organization rule ID", "Buildkite returned no rule ID. Check whether the rule exists before applying again.")
 		return
 	}
 
-	// Store the user's configured value (slug or UUID) to prevent perpetual
-	// diffs when slugs are used. Read preserves this format when no drift.
-	updateOrganizationRuleCreateState(&state, *r, *sourceUUID, *targetUUID, plan.Value.ValueString())
+	// Keep the configured slug or UUID format. Read and Delete only need the rule ID,
+	// so record it even if the response cannot identify both pipelines.
+	state := organizationRuleState(rule, plan.Value.ValueString())
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	if state.SourceUUID.IsNull() || state.TargetUUID.IsNull() {
+		resp.Diagnostics.AddError("Unable to obtain source/target UUIDs", fmt.Sprintf("Buildkite created rule %s but did not return both pipeline UUIDs.", rule.Id))
+	}
 }
 
 func (or *organizationRuleResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -251,19 +250,12 @@ func (or *organizationRuleResource) Read(ctx context.Context, req resource.ReadR
 		// pipelines and conditions haven't drifted. Otherwise use the API's UUID value.
 		// NOTE: drift is only detected for source_pipeline, target_pipeline, and
 		// conditions. If the API adds new value fields, this check may need updating.
-		newSourceUUID, newTargetUUID := obtainReadUUIDs(*organizationRule)
-		valueToStore := *apiValue
-		if !state.SourceUUID.IsNull() && !state.TargetUUID.IsNull() &&
-			state.SourceUUID.ValueString() == newSourceUUID &&
-			state.TargetUUID.ValueString() == newTargetUUID &&
-			!state.Value.IsNull() && !state.Value.IsUnknown() &&
-			ruleConditionsMatch(state.Value.ValueString(), *apiValue) {
-			valueToStore = state.Value.ValueString()
+		refreshed := organizationRuleState(organizationRule.OrganizationRuleFields, *apiValue)
+		if ruleValuesMatch(state, refreshed) {
+			refreshed.Value = state.Value
 		}
 
-		// Update organization rule model and set in state
-		updateOrganizationRuleReadState(&state, *organizationRule, valueToStore)
-		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		resp.Diagnostics.Append(resp.State.Set(ctx, &refreshed)...)
 	} else {
 		// Remove from state if not found{{}}
 		resp.Diagnostics.AddWarning("Organization rule not found", "Removing from state")
@@ -467,46 +459,6 @@ func (or *organizationRuleResource) Delete(ctx context.Context, req resource.Del
 	}
 }
 
-func obtainCreationUUIDs(r *createOrganizationRuleResponse) (*string, *string, error) {
-	var sourceUUID, targetUUID string
-
-	// The provider will try and determine the source UUID based on type that is returned in the *createOrganizationRuleResponse
-	// It will switch based on the SourceType returned in the response and extract the UUID of the respective source based on this.
-	// Otherwise, the provider will create and throw an error stating that it cannot obtain the source type from the returned API response.
-	// In all cases exhausted, the provider will throw an error stating that the rule's source type can't be determined after creation.
-
-	switch r.RuleCreate.Rule.SourceType {
-	case "PIPELINE":
-		if ruleCreateSourcePipeline, ok := r.RuleCreate.Rule.Source.(*OrganizationRuleFieldsSourcePipeline); ok {
-			sourceUUID = ruleCreateSourcePipeline.Uuid
-		} else {
-			return nil, nil, errors.New("error obtaining source type upon creating the organization rule")
-		}
-	default:
-		// We can't determine the source type from the RuleCreate object - return an error
-		return nil, nil, errors.New("error determining source type upon creating the organization rule")
-	}
-
-	// Now, like above - the provider will try and determine the target UUID based on the *createOrganizationRuleResponse. It will
-	// switch based on the TargetType returned in the response and extract the UUID of the respective target based on this.
-	// Otherwise, the provider will create and throw an error stating that it cannot obtain the target type from the returned API response.
-	// In all cases exhausted, the provider will throw an error stating that the rule's target type can't be determined after creation.
-
-	switch r.RuleCreate.Rule.TargetType {
-	case "PIPELINE":
-		if ruleCreateTargetPipeline, ok := r.RuleCreate.Rule.Target.(*OrganizationRuleFieldsTargetPipeline); ok {
-			targetUUID = ruleCreateTargetPipeline.Uuid
-		} else {
-			return nil, nil, errors.New("error obtaining target type upon creating the organization rule")
-		}
-	default:
-		// We can't determine the target type from the RuleCreate object - return an error
-		return nil, nil, errors.New("error determining target type upon creating the organization rule")
-	}
-
-	return &sourceUUID, &targetUUID, nil
-}
-
 func obtainUpdateUUIDs(r *updateOrganizationRuleResponse) (*string, *string, error) {
 	var sourceUUID, targetUUID string
 
@@ -565,17 +517,31 @@ func obtainReadUUIDs(nr getNodeNodeRule) (string, string) {
 	return sourceUUID, targetUUID
 }
 
-// ruleConditionsMatch returns true if both JSON value strings contain the same conditions set.
-// Order-insensitive to handle any API reordering. Used by Read to detect conditions drift.
-func ruleConditionsMatch(stateValueJSON, apiValueJSON string) bool {
+func ruleValuesMatch(state, refreshed organizationRuleResourceModel) bool {
 	var stateMap, apiMap map[string]interface{}
-	if err := json.Unmarshal([]byte(stateValueJSON), &stateMap); err != nil {
+	if err := json.Unmarshal([]byte(state.Value.ValueString()), &stateMap); err != nil {
 		return false
 	}
-	if err := json.Unmarshal([]byte(apiValueJSON), &apiMap); err != nil {
+	if err := json.Unmarshal([]byte(refreshed.Value.ValueString()), &apiMap); err != nil {
 		return false
 	}
 
+	// After an incomplete create, a configured UUID can still be compared directly.
+	// A slug alone cannot establish that the pipeline is unchanged.
+	matches := func(prior, current types.String, key string) bool {
+		if current.IsNull() {
+			return false
+		}
+		if prior.IsNull() {
+			return stateMap[key] == current.ValueString()
+		}
+		return prior.Equal(current)
+	}
+	if !matches(state.SourceUUID, refreshed.SourceUUID, "source_pipeline") || !matches(state.TargetUUID, refreshed.TargetUUID, "target_pipeline") {
+		return false
+	}
+
+	// Conditions may come back in a different order.
 	stateConditions := extractRuleConditions(stateMap)
 	apiConditions := extractRuleConditions(apiMap)
 
@@ -643,18 +609,43 @@ func obtainValueJSON(document string) (*string, error) {
 	return &value, nil
 }
 
-func updateOrganizationRuleCreateState(or *organizationRuleResourceModel, ruleCreate createOrganizationRuleResponse, sourceUUID, targetUUID, value string) {
-	or.ID = types.StringValue(ruleCreate.RuleCreate.Rule.Id)
-	or.UUID = types.StringValue(ruleCreate.RuleCreate.Rule.Uuid)
-	or.Description = types.StringPointerValue(ruleCreate.RuleCreate.Rule.Description)
-	or.Type = types.StringValue(ruleCreate.RuleCreate.Rule.Type)
-	or.Value = types.StringValue(value)
-	or.SourceType = types.StringValue(string(ruleCreate.RuleCreate.Rule.SourceType))
-	or.SourceUUID = types.StringValue(sourceUUID)
-	or.TargetType = types.StringValue(string(ruleCreate.RuleCreate.Rule.TargetType))
-	or.TargetUUID = types.StringValue(targetUUID)
-	or.Effect = types.StringValue(string(ruleCreate.RuleCreate.Rule.Effect))
-	or.Action = types.StringValue(string(ruleCreate.RuleCreate.Rule.Action))
+func organizationRuleState(rule OrganizationRuleFields, value string) organizationRuleResourceModel {
+	state := organizationRuleResourceModel{
+		ID:          types.StringValue(rule.Id),
+		UUID:        types.StringValue(rule.Uuid),
+		Description: types.StringPointerValue(rule.Description),
+		Type:        types.StringValue(rule.Type),
+		Value:       types.StringValue(value),
+		SourceType:  types.StringValue(string(rule.SourceType)),
+		TargetType:  types.StringValue(string(rule.TargetType)),
+		Effect:      types.StringValue(string(rule.Effect)),
+		Action:      types.StringValue(string(rule.Action)),
+	}
+	if source, ok := rule.Source.(*OrganizationRuleFieldsSourcePipeline); ok && source.Uuid != "" {
+		state.SourceUUID = types.StringValue(source.Uuid)
+	}
+	if target, ok := rule.Target.(*OrganizationRuleFieldsTargetPipeline); ok && target.Uuid != "" {
+		state.TargetUUID = types.StringValue(target.Uuid)
+	}
+	// GraphQL can return null for a pipeline lookup. The rule document stores
+	// the UUIDs independently of those lookups, even for rules created with slugs.
+	if state.SourceUUID.IsNull() || state.TargetUUID.IsNull() {
+		var doc struct {
+			Value struct {
+				Source string `json:"source_pipeline"`
+				Target string `json:"target_pipeline"`
+			} `json:"value"`
+		}
+		if json.Unmarshal([]byte(rule.Document), &doc) == nil {
+			if state.SourceUUID.IsNull() && isUUID(doc.Value.Source) {
+				state.SourceUUID = types.StringValue(doc.Value.Source)
+			}
+			if state.TargetUUID.IsNull() && isUUID(doc.Value.Target) {
+				state.TargetUUID = types.StringValue(doc.Value.Target)
+			}
+		}
+	}
+	return state
 }
 
 func updateOrganizationRuleUpdateState(or *organizationRuleResourceModel, ruleUpdate updateOrganizationRuleResponse, sourceUUID, targetUUID, value string) {
@@ -662,20 +653,4 @@ func updateOrganizationRuleUpdateState(or *organizationRuleResourceModel, ruleUp
 	or.Value = types.StringValue(value)
 	or.SourceUUID = types.StringValue(sourceUUID)
 	or.TargetUUID = types.StringValue(targetUUID)
-}
-
-func updateOrganizationRuleReadState(or *organizationRuleResourceModel, orn getNodeNodeRule, value string) {
-	sourceUUID, targetUUID := obtainReadUUIDs(orn)
-
-	or.ID = types.StringValue(orn.Id)
-	or.UUID = types.StringValue(orn.Uuid)
-	or.Description = types.StringPointerValue(orn.Description)
-	or.Type = types.StringValue(orn.Type)
-	or.Value = types.StringValue(value)
-	or.SourceType = types.StringValue(string(orn.SourceType))
-	or.SourceUUID = types.StringValue(sourceUUID)
-	or.TargetType = types.StringValue(string(orn.TargetType))
-	or.TargetUUID = types.StringValue(targetUUID)
-	or.Effect = types.StringValue(string(orn.Effect))
-	or.Action = types.StringValue(string(orn.Action))
 }

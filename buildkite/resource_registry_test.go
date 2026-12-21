@@ -8,14 +8,77 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/shurcooL/graphql"
 )
+
+func TestRegistryCreateRecovery(t *testing.T) {
+	t.Parallel()
+	const registry = `{"id":"uuid","graphql_id":"node","name":"My registry","slug":"my-registry","ecosystem":"ruby","team_ids":["extra","configured"]}`
+	const missingID = `{"name":"My registry","slug":"my-registry","ecosystem":"ruby"}`
+	const truncated = `{"id":"uu`
+	const list = "/v2/packages/organizations/test-org/registries"
+	for _, tc := range []struct {
+		name                string
+		create, lookup      stubResponse
+		lookupPath, wantErr string
+		wantState           bool
+	}{
+		{"truncated body", stubResponse{status: 200, body: truncated}, stubResponse{status: 200, body: `[{"name":"other"},` + registry + `]`}, list, "", true},
+		{"missing ID", stubResponse{status: 200, body: missingID}, stubResponse{status: 200, body: registry}, list + "/my-registry", "", true},
+		{"known slug but read denied", stubResponse{status: 200, body: missingID}, stubResponse{status: 403}, list + "/my-registry", "403", true},
+		{"conflicting slug", stubResponse{status: 200, body: missingID}, stubResponse{status: 200, body: strings.Replace(registry, "my-registry", "another", 1)}, list + "/my-registry", "terraform import", false},
+		{"ambiguous match", stubResponse{status: 200, body: truncated}, stubResponse{status: 200, body: `[` + registry + `,` + registry + `]`}, list, "terraform import", false},
+		{"no match", stubResponse{status: 200, body: truncated}, stubResponse{status: 200, body: `[{"name":"My registry","ecosystem":"python","slug":"unrelated","id":"id","graphql_id":"node"}]`}, list, "terraform import", false},
+		{"list denied", stubResponse{status: 200, body: truncated}, stubResponse{status: 403}, list, "terraform import", false},
+		{"rejected create", stubResponse{status: 422, body: "Name has already been taken"}, stubResponse{status: 200, body: `[` + registry + `]`}, "", "422", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _, bodies := newRecordingRetryStub(t, tc.create, tc.lookup)
+			defer server.Close()
+			r := &registryResource{client: newRetryTestClient(t, server.URL, 0, time.Millisecond)}
+			resp := createResponseFor(t.Context(), t, r, map[string]tftypes.Value{
+				"name":      tftypes.NewValue(tftypes.String, "My registry"),
+				"ecosystem": tftypes.NewValue(tftypes.String, "ruby"),
+				"team_ids":  tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, []tftypes.Value{tftypes.NewValue(tftypes.String, "configured")}),
+				"id":        tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+			})
+			got := bodies()
+			if tc.lookupPath == "" && len(got) != 1 || tc.lookupPath != "" && (len(got) != 2 || got[1] != tc.lookupPath+" ") {
+				t.Fatalf("unexpected requests: %v", got)
+			}
+			if tc.wantErr != "" && !diagnosticsContain(resp.Diagnostics, tc.wantErr) || tc.wantErr == "" && resp.Diagnostics.HasError() {
+				t.Fatalf("diagnostics: %v, want error %q", resp.Diagnostics, tc.wantErr)
+			}
+			if resp.State.Raw.IsNull() == tc.wantState {
+				t.Fatalf("state: %v, want state: %t", resp.State.Raw, tc.wantState)
+			}
+			if !tc.wantState {
+				return
+			}
+			var state registryResourceModel
+			if diags := resp.State.Get(t.Context(), &state); diags.HasError() {
+				t.Fatal(diags)
+			}
+			if state.Slug.ValueString() != "my-registry" || !resp.State.Raw.IsFullyKnown() {
+				t.Fatalf("unusable registry state: %+v", state)
+			}
+			if !state.TeamIDs.Equal(types.ListValueMust(types.StringType, []attr.Value{types.StringValue("configured")})) {
+				t.Fatalf("lost configured teams: %s", state.TeamIDs)
+			}
+			if tc.wantErr == "" && (state.ID.ValueString() != "node" || state.UUID.ValueString() != "uuid") {
+				t.Fatalf("unexpected registry: %+v", state)
+			}
+		})
+	}
+}
 
 func TestHandleTeamIDs(t *testing.T) {
 	t.Parallel()

@@ -86,6 +86,17 @@ func datasourceSchema(ctx context.Context, t *testing.T, d fwdatasource.DataSour
 	return resp.Schema
 }
 
+func createResponseFor(ctx context.Context, t *testing.T, r fwresource.Resource, plan map[string]tftypes.Value) fwresource.CreateResponse {
+	t.Helper()
+
+	schema := resourceSchema(ctx, t, r)
+	raw := nullObjectWith(ctx, t, schema.Type(), plan)
+	resp := fwresource.CreateResponse{State: tfsdk.State{Schema: schema, Raw: tftypes.NewValue(schema.Type().TerraformType(ctx), nil)}}
+	r.Create(ctx, fwresource.CreateRequest{Plan: tfsdk.Plan{Schema: schema, Raw: raw}, Config: tfsdk.Config{Schema: schema, Raw: raw}}, &resp)
+
+	return resp
+}
+
 // updateRequestFor builds the request and response an Update method is driven with. resp starts at
 // prior state because that is what the framework hands a provider
 // (fwserver.server_updateresource.go: "Require explicit provider updates for tracking successful
