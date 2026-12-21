@@ -930,12 +930,7 @@ func TestOrganizationRulePlanSharesTheReadTimeoutAcrossLookups(t *testing.T) {
 func runCreate(ctx context.Context, t *testing.T, r fwresource.Resource, plan map[string]tftypes.Value) diag.Diagnostics {
 	t.Helper()
 
-	schema := resourceSchema(ctx, t, r)
-	raw := nullObjectWith(ctx, t, schema.Type(), plan)
-	resp := fwresource.CreateResponse{State: tfsdk.State{Schema: schema, Raw: tftypes.NewValue(schema.Type().TerraformType(ctx), nil)}}
-	r.Create(ctx, fwresource.CreateRequest{Plan: tfsdk.Plan{Schema: schema, Raw: raw}, Config: tfsdk.Config{Schema: schema, Raw: raw}}, &resp)
-
-	return resp.Diagnostics
+	return createResponseFor(ctx, t, r, plan).Diagnostics
 }
 
 func runRead(ctx context.Context, t *testing.T, r fwresource.Resource, state map[string]tftypes.Value) diag.Diagnostics {

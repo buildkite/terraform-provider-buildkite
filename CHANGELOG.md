@@ -10,6 +10,10 @@
 
 * `buildkite_cluster` no longer requires the `write_clusters` REST scope to set `hosted_git_mirror_enabled` when creating or replacing a cluster. Changing the setting on an existing cluster still requires that scope.
 
+### Fixed
+
+* `buildkite_pipeline_webhook`, `buildkite_organization_rule`, and `buildkite_registry` now recover missing details after a successful create so Terraform can track the resource instead of planning to create it again. If the provider can't identify a new registry, it explains how to import it.
+
 ## [1.54.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.53.0...v1.54.0)
 
 ### Changed
