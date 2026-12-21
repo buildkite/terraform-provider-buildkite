@@ -2,8 +2,6 @@ package buildkite
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -42,8 +40,8 @@ const hostedSettingsRequirement = "After creation, changing hosted_git_mirror_en
 	"Create the hosted queue first, then change the settings in a later apply."
 
 // hostedSettingsAccess ends both hosted cache settings' descriptions
-const hostedSettingsAccess = "Reading and changing it is done through the REST API, so the API token needs the `read_clusters`\n" +
-	"and `write_clusters` scopes and permission to manage the Cluster. Without `read_clusters` or permission to\n" +
+const hostedSettingsAccess = "After creation, REST reads require `read_clusters` and updates require `write_clusters`. Both require\n" +
+	"permission to manage the Cluster. Without `read_clusters` or permission to\n" +
 	"manage the Cluster, the last known value is kept, and a change made outside Terraform is not detected. The\n" +
 	"same happens, with a warning, when a read fails for another reason, such as the REST API rate limit.\n"
 
@@ -144,8 +142,8 @@ func (c *clusterResource) Schema(ctx context.Context, req resource.SchemaRequest
 				Computed: true,
 				MarkdownDescription: heredoc.Doc(`
 					Whether hosted agents keep a Git mirror to speed up checkouts. Set this to true or false when
-					creating or replacing a Cluster to choose the setting for its first hosted queue. This requires
-					the REST API's `+"`write_clusters`"+` scope. Leaving it unset uses Buildkite's default (currently true)
+					creating or replacing a Cluster to choose the setting for its first hosted queue.
+					Leaving it unset uses Buildkite's default (currently true)
 					for new Clusters and preserves the current setting for existing Clusters. After creation, changing
 					it requires a hosted queue and fails if the hosted agents platform cannot sync the change.
 				`) + hostedSettingsAccess,
@@ -207,19 +205,6 @@ func (c *clusterResource) Create(ctx context.Context, req resource.CreateRequest
 		return
 	}
 
-	// Only REST accepts the mirror preference before the first hosted queue exists.
-	// Keep GraphQL creation for callers that don't configure it and may lack write_clusters.
-	if !state.HostedGitMirrorEnabled.IsUnknown() && !state.HostedGitMirrorEnabled.IsNull() {
-		requestCtx, cancel := mutationContext(ctx, timeout)
-		defer cancel()
-		if err := c.createClusterREST(requestCtx, state); err != nil {
-			resp.Diagnostics.AddError("Unable to create Cluster", err.Error())
-			return
-		}
-		resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
-		return
-	}
-
 	var r *createClusterResponse
 	err := retryMutation(ctx, timeout, func(ctx context.Context) *retry.RetryError {
 		org, err := c.client.GetOrganizationID(ctx)
@@ -233,6 +218,7 @@ func (c *clusterResource) Create(ctx context.Context, req resource.CreateRequest
 				state.Emoji.ValueStringPointer(),
 				state.Color.ValueStringPointer(),
 				agentTracingServiceUUIDToWrite(state.AgentTracingServiceUUID, types.StringNull()),
+				knownBoolPointer(state.HostedGitMirrorEnabled),
 			)
 		}
 
@@ -262,51 +248,6 @@ func (c *clusterResource) Create(ctx context.Context, req resource.CreateRequest
 	setClusterHostedSettings(state, settings)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func (c *clusterResource) createClusterREST(ctx context.Context, state *clusterResourceModel) error {
-	payload := struct {
-		Name                    string  `json:"name"`
-		Description             *string `json:"description,omitempty"`
-		Emoji                   *string `json:"emoji,omitempty"`
-		Color                   *string `json:"color,omitempty"`
-		AgentTracingServiceUUID *string `json:"agent_tracing_service_uuid,omitempty"`
-		HostedGitMirrorEnabled  bool    `json:"hosted_git_mirror_enabled"`
-	}{
-		Name:                    state.Name.ValueString(),
-		Description:             state.Description.ValueStringPointer(),
-		Emoji:                   state.Emoji.ValueStringPointer(),
-		Color:                   state.Color.ValueStringPointer(),
-		AgentTracingServiceUUID: agentTracingServiceUUIDToWrite(state.AgentTracingServiceUUID, types.StringNull()),
-		HostedGitMirrorEnabled:  state.HostedGitMirrorEnabled.ValueBool(),
-	}
-	var cluster struct {
-		UUID                    string  `json:"id"`
-		GraphQLID               string  `json:"graphql_id"`
-		AgentTracingServiceUUID *string `json:"agent_tracing_service_uuid"`
-		clusterHostedSettings
-	}
-	path := fmt.Sprintf("/v2/organizations/%s/clusters", c.client.organization)
-	if err := c.client.makeRequest(ctx, http.MethodPost, path, payload, &cluster); err != nil {
-		var apiErr *apiError
-		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusForbidden || apiErr.StatusCode == http.StatusUnprocessableEntity) {
-			var detail struct {
-				Message string `json:"message"`
-			}
-			if json.Unmarshal([]byte(apiErr.Body), &detail) == nil && detail.Message != "" {
-				err = fmt.Errorf("%w: %s", err, detail.Message)
-			}
-			if apiErr.StatusCode == http.StatusForbidden {
-				err = fmt.Errorf("%w\n\nCreating a Cluster with hosted_git_mirror_enabled requires the write_clusters scope and permission to create Clusters", err)
-			}
-		}
-		return err
-	}
-	state.ID = types.StringValue(cluster.GraphQLID)
-	state.UUID = types.StringValue(cluster.UUID)
-	state.AgentTracingServiceUUID = agentTracingServiceUUIDFromAPI(cluster.AgentTracingServiceUUID, state.AgentTracingServiceUUID)
-	setClusterHostedSettings(state, &cluster.clusterHostedSettings)
-	return nil
 }
 
 func (c *clusterResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {

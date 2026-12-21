@@ -6,6 +6,10 @@
 
 * Add `workload_identity` provider block (`client_id`, `oidc_token_file`, `scopes`, and `lifetime`) and `oauth_url` provider attribute to authenticate with Buildkite workload identity federation and renew short-lived API tokens before they expire. Inside a Buildkite job on `buildkite-agent` 4.23.0 or later, the provider requests tokens automatically via `buildkite-agent api request-token` when `oidc_token_file` is omitted; older agents and external CI runners can pass a pre-minted token via `oidc_token_file`.
 
+### Changed
+
+* `buildkite_cluster` no longer requires the `write_clusters` REST scope to set `hosted_git_mirror_enabled` when creating or replacing a cluster. Changing the setting on an existing cluster still requires that scope.
+
 ## [1.54.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.53.0...v1.54.0)
 
 ### Changed

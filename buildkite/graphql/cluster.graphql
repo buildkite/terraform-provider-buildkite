@@ -52,6 +52,8 @@ mutation createCluster(
     # Omitted when nil: the API rejects the key, even as null, unless agent tracing is enabled
     # @genqlient(pointer: true, omitempty: true)
     $agentTracingServiceUuid: String
+    # @genqlient(pointer: true, omitempty: true)
+    $hostedGitMirrorEnabled: Boolean
 ) {
     clusterCreate(
         input: {
@@ -61,6 +63,7 @@ mutation createCluster(
             emoji: $emoji
             color: $color
             agentTracingServiceUuid: $agentTracingServiceUuid
+            hostedGitMirrorEnabled: $hostedGitMirrorEnabled
         }
     ) {
         clientMutationId

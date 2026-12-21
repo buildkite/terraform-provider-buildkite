@@ -89,17 +89,17 @@ when the Cluster is created, and the API refuses to change it until the Cluster 
 so enable it in a later apply. Buildkite enables it when the Cluster's first hosted queue is
 created, so a configured false plans one more update after that queue is added. Leaving this unset
 adopts the Cluster's current setting.
-Reading and changing it is done through the REST API, so the API token needs the `read_clusters`
-and `write_clusters` scopes and permission to manage the Cluster. Without `read_clusters` or permission to
+After creation, REST reads require `read_clusters` and updates require `write_clusters`. Both require
+permission to manage the Cluster. Without `read_clusters` or permission to
 manage the Cluster, the last known value is kept, and a change made outside Terraform is not detected. The
 same happens, with a warning, when a read fails for another reason, such as the REST API rate limit.
 - `hosted_git_mirror_enabled` (Boolean) Whether hosted agents keep a Git mirror to speed up checkouts. Set this to true or false when
-creating or replacing a Cluster to choose the setting for its first hosted queue. This requires
-the REST API's `write_clusters` scope. Leaving it unset uses Buildkite's default (currently true)
+creating or replacing a Cluster to choose the setting for its first hosted queue.
+Leaving it unset uses Buildkite's default (currently true)
 for new Clusters and preserves the current setting for existing Clusters. After creation, changing
 it requires a hosted queue and fails if the hosted agents platform cannot sync the change.
-Reading and changing it is done through the REST API, so the API token needs the `read_clusters`
-and `write_clusters` scopes and permission to manage the Cluster. Without `read_clusters` or permission to
+After creation, REST reads require `read_clusters` and updates require `write_clusters`. Both require
+permission to manage the Cluster. Without `read_clusters` or permission to
 manage the Cluster, the last known value is kept, and a change made outside Terraform is not detected. The
 same happens, with a warning, when a read fails for another reason, such as the REST API rate limit.
 
