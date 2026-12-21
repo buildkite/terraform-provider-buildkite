@@ -3,6 +3,7 @@ package buildkite
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
@@ -10,10 +11,90 @@ import (
 	"testing"
 	"time"
 
+	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/shurcooL/graphql"
 )
+
+func TestOrganizationRuleCreateRecovery(t *testing.T) {
+	t.Parallel()
+	const source = "aff59fff-38be-4c35-8b36-a095d45c6a75"
+	const target = "af82547e-29d0-48df-87e4-06ca38738df8"
+	const slugs = `{"source_pipeline":"from","target_pipeline":"to"}`
+	const uuids = `{"source_pipeline": "` + source + `", "target_pipeline": "` + target + `"}`
+	const document = `{"value":{"source_pipeline":"` + source + `","target_pipeline":"` + target + `"}}`
+	const apiValue = `{"source_pipeline":"` + source + `","target_pipeline":"` + target + `"}`
+	for _, tc := range []struct {
+		name, document, value string
+		wantErr, sourceGone   bool
+		wantRefreshedValue    string
+	}{
+		{"source recovered on create", document, slugs, false, false, slugs},
+		{"missing source forces slug resolution", document, slugs, false, true, apiValue},
+		{"source confirmed only on refresh", `{}`, uuids, true, true, uuids},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule := map[string]any{
+				"__typename": "Rule", "id": "rule-id", "uuid": "rule-uuid", "type": "pipeline.trigger_build.pipeline",
+				"sourceType": "PIPELINE", "targetType": "PIPELINE", "source": nil, "document": tc.document,
+				"target": map[string]string{"__typename": "Pipeline", "uuid": target},
+			}
+			created, err := json.Marshal(rule)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rule["document"] = document
+			if !tc.sourceGone {
+				rule["source"] = map[string]string{"__typename": "Pipeline", "uuid": source}
+			}
+			refreshed, err := json.Marshal(rule)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, _ := newRetryStub(t,
+				stubResponse{status: 200, body: `{"data":{"organization":{"id":"org-id"}}}`},
+				stubResponse{status: 200, body: `{"data":{"ruleCreate":{"rule":` + string(created) + `}}}`},
+				stubResponse{status: 200, body: `{"data":{"node":` + string(refreshed) + `}}`},
+			)
+			defer server.Close()
+			r := &organizationRuleResource{client: newRetryTestClient(t, server.URL, 0, time.Millisecond)}
+			ctx := t.Context()
+			resp := createResponseFor(ctx, t, r, map[string]tftypes.Value{
+				"value":       tftypes.NewValue(tftypes.String, tc.value),
+				"type":        tftypes.NewValue(tftypes.String, "pipeline.trigger_build.pipeline"),
+				"source_uuid": tftypes.NewValue(tftypes.String, source),
+			})
+			if resp.Diagnostics.HasError() != tc.wantErr || resp.State.Raw.IsNull() {
+				t.Fatalf("diagnostics: %v, state: %v", resp.Diagnostics, resp.State.Raw)
+			}
+			var state organizationRuleResourceModel
+			if diags := resp.State.Get(ctx, &state); diags.HasError() {
+				t.Fatal(diags)
+			}
+			if state.ID.ValueString() != "rule-id" || state.UUID.ValueString() != "rule-uuid" || state.TargetUUID.ValueString() != target || state.Value.ValueString() != tc.value {
+				t.Fatalf("unexpected rule state: %+v", state)
+			}
+			if tc.wantErr {
+				if !state.SourceUUID.IsNull() {
+					t.Fatalf("recorded an unconfirmed source UUID: %s", state.SourceUUID)
+				}
+			} else if state.SourceUUID.ValueString() != source {
+				t.Fatalf("source UUID: %s", state.SourceUUID)
+			}
+			read := fwresource.ReadResponse{State: resp.State}
+			r.Read(ctx, fwresource.ReadRequest{State: resp.State}, &read)
+			var got organizationRuleResourceModel
+			if diags := read.State.Get(ctx, &got); diags.HasError() {
+				t.Fatal(diags)
+			}
+			if read.Diagnostics.HasError() || got.SourceUUID.ValueString() != source || got.Value.ValueString() != tc.wantRefreshedValue {
+				t.Fatalf("unexpected refresh: %v, source %s, value %s", read.Diagnostics, got.SourceUUID, got.Value)
+			}
+		})
+	}
+}
 
 func TestAccNonAdminOrganizationRuleCreate(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
@@ -2561,7 +2642,7 @@ func testAccCheckOrganizationRuleExists(orr *organizationRuleResourceModel, name
 			if err != nil {
 				return fmt.Errorf("Error constructing sorted value JSON to store in state")
 			}
-			updateOrganizationRuleReadState(orr, *organizationRule, *value)
+			*orr = organizationRuleState(organizationRule.OrganizationRuleFields, *value)
 		}
 
 		return nil

@@ -7,11 +7,64 @@ import (
 	"os"
 	"regexp"
 	"testing"
+	"time"
 
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
+
+func TestPipelineWebhookCreateRecovery(t *testing.T) {
+	t.Parallel()
+	const repo = "git@github.com:org/repo.git"
+	lookup := stubResponse{status: 200, body: `{"data":{"node":{"__typename":"Pipeline","repository":{"url":"` + repo + `"}}}}`}
+	created := stubResponse{status: 200, body: `{"data":{"pipelineCreateWebhook":{"webhook":{"__typename":"RepositoryProviderGithubWebhook","externalId":""}}}}`}
+	exists := stubResponse{status: 200, body: `{"errors":[{"message":"A webhook already exists for this repository."}]}`}
+	found := stubResponse{status: 200, body: `{"data":{"node":{"__typename":"Pipeline","repository":{"url":"` + repo + `","provider":{"__typename":"RepositoryProviderGithub","webhook":{"externalId":"123","url":"https://example.org/hook"}}}}}}`}
+	denied := stubResponse{status: 200, body: `{"errors":[{"message":"Access denied"}]}`}
+	for _, tc := range []struct {
+		name               string
+		responses          []stubResponse
+		wantErr, wantState bool
+	}{
+		{"read back missing ID", []stubResponse{lookup, created, found}, false, true},
+		{"retain new webhook on failed read", []stubResponse{lookup, created, denied}, true, true},
+		{"adopt existing", []stubResponse{lookup, exists, found}, false, true},
+		{"failed adoption", []stubResponse{lookup, exists, denied}, true, false},
+		{"rejected create", []stubResponse{lookup, denied}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, requests := newRetryStub(t, tc.responses...)
+			defer server.Close()
+			r := &pipelineWebhook{client: newRetryTestClient(t, server.URL, 0, time.Millisecond)}
+			resp := createResponseFor(t.Context(), t, r, map[string]tftypes.Value{
+				"pipeline_id": tftypes.NewValue(tftypes.String, "pipeline-id"),
+				"repository":  tftypes.NewValue(tftypes.String, repo),
+			})
+			if requests.Load() != int64(len(tc.responses)) || resp.Diagnostics.HasError() != tc.wantErr || resp.State.Raw.IsNull() == tc.wantState {
+				t.Fatalf("requests: %d, diagnostics: %v, state: %v", requests.Load(), resp.Diagnostics, resp.State.Raw)
+			}
+			if !tc.wantState {
+				return
+			}
+			var state pipelineWebhookResourceModel
+			if diags := resp.State.Get(t.Context(), &state); diags.HasError() {
+				t.Fatal(diags)
+			}
+			if state.PipelineId.ValueString() != "pipeline-id" || state.Repository.ValueString() != repo {
+				t.Fatalf("missing webhook identity for Delete: %+v", state)
+			}
+			if tc.wantErr {
+				if !state.Id.IsNull() || !state.WebhookUrl.IsNull() {
+					t.Fatalf("unexpected webhook details: %+v", state)
+				}
+			} else if state.Id.ValueString() != "123" || state.WebhookUrl.ValueString() != "https://example.org/hook" {
+				t.Fatalf("unexpected webhook details: %+v", state)
+			}
+		})
+	}
+}
 
 func TestAccBuildkitePipelineWebhook(t *testing.T) {
 	repo := os.Getenv("GITHUB_TEST_REPO")

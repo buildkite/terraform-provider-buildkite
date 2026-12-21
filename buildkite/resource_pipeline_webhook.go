@@ -134,44 +134,13 @@ func (pw *pipelineWebhook) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	var state pipelineWebhookResourceModel
-	state.PipelineId = plan.PipelineId
-
+	var created *createPipelineWebhookResponse
 	err = retryMutation(ctx, timeouts, func(ctx context.Context) *retry.RetryError {
-		apiResponse, err := createPipelineWebhook(ctx, pw.client.genqlient, plan.PipelineId.ValueString())
-		if err != nil {
-			if gqlErrorContains(err, "A webhook already exists for this repository") {
-				readResp, readErr := getPipelineWebhook(ctx, pw.client.genqlient, plan.PipelineId.ValueString())
-				if readErr != nil {
-					return retry.NonRetryableError(fmt.Errorf("webhook exists but failed to read: %w", readErr))
-				}
-				if pipeline, ok := readResp.GetNode().(*getPipelineWebhookNodePipeline); ok {
-					info, err := extractWebhookFromPipeline(pipeline)
-					if err != nil {
-						return retry.NonRetryableError(err)
-					}
-					state.Id = types.StringValue(info.ExternalId)
-					state.Repository = types.StringValue(info.Repository)
-					state.WebhookUrl = types.StringValue(info.Url)
-				} else {
-					return retry.NonRetryableError(fmt.Errorf("unable to read existing webhook for pipeline"))
-				}
-				return nil
-			}
-			return retryContextError(err)
-		}
-
-		webhook := apiResponse.PipelineCreateWebhook.Webhook
-		if webhook != nil && webhook.GetExternalId() != "" {
-			state.Id = types.StringValue(webhook.GetExternalId())
-			state.Repository = types.StringValue(apiResponse.PipelineCreateWebhook.Pipeline.Repository.Url)
-			state.WebhookUrl = types.StringValue(webhook.GetUrl())
-		} else {
-			return retry.NonRetryableError(fmt.Errorf("unable to read existing webhook for pipeline"))
-		}
-		return nil
+		var err error
+		created, err = createPipelineWebhook(ctx, pw.client.genqlient, plan.PipelineId.ValueString())
+		return retryContextError(err)
 	})
-	if err != nil {
+	if err != nil && !gqlErrorContains(err, "A webhook already exists for this repository") {
 		resp.Diagnostics.AddError(
 			"Unable to create pipeline webhook",
 			fmt.Sprintf("Unable to create pipeline webhook: %s", err.Error()),
@@ -179,7 +148,45 @@ func (pw *pipelineWebhook) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	state := pipelineWebhookResourceModel{PipelineId: plan.PipelineId, Repository: plan.Repository}
+	// Delete needs only the pipeline and validated repository. Never taint a pre-existing
+	// webhook if adoption fails: Terraform would delete it on the next apply.
+	newWebhook := err == nil
+	defer func() {
+		if newWebhook || !resp.Diagnostics.HasError() {
+			resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		}
+	}()
+	if newWebhook {
+		webhook := created.PipelineCreateWebhook.Webhook
+		if webhook != nil && webhook.GetExternalId() != "" {
+			state.Id = types.StringValue(webhook.GetExternalId())
+			state.Repository = types.StringValue(created.PipelineCreateWebhook.Pipeline.Repository.Url)
+			state.WebhookUrl = types.StringValue(webhook.GetUrl())
+			return
+		}
+	}
+
+	// The same lookup recovers an incomplete create response and adopts an existing webhook.
+	readCtx, cancel := context.WithTimeout(ctx, timeouts)
+	defer cancel()
+	readResp, err := getPipelineWebhook(readCtx, pw.client.genqlient, plan.PipelineId.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read pipeline webhook", err.Error())
+		return
+	}
+	pipeline, _ = readResp.GetNode().(*getPipelineWebhookNodePipeline)
+	info, err := extractWebhookFromPipeline(pipeline)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read pipeline webhook", err.Error())
+		return
+	}
+	if info.Repository != plan.Repository.ValueString() {
+		resp.Diagnostics.AddError("Repository URL mismatch", "The pipeline repository changed while reading the webhook.")
+		return
+	}
+	state.Id = types.StringValue(info.ExternalId)
+	state.WebhookUrl = types.StringValue(info.Url)
 }
 
 func (pw *pipelineWebhook) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {

@@ -149,8 +149,11 @@ func (p *registryResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
+	registriesPath := fmt.Sprintf("/v2/packages/organizations/%s/registries", p.client.organization)
+	var result registryAPIResponse
+	var responseErr error
 	err := retryMutation(ctx, timeout, func(ctx context.Context) *retry.RetryError {
-		url := fmt.Sprintf("%s/v2/packages/organizations/%s/registries", p.client.restURL, p.client.organization)
+		url := p.client.restURL + registriesPath
 
 		reqBody := map[string]interface{}{
 			"name":      state.Name.ValueString(),
@@ -210,24 +213,13 @@ func (p *registryResource) Create(ctx context.Context, req resource.CreateReques
 		}
 		defer resp.Body.Close()
 
-		// Check for successful response
-		if resp.StatusCode >= 400 {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			bodyBytes, _ := io.ReadAll(resp.Body)
 			return retry.NonRetryableError(fmt.Errorf("error creating registry (status %d): %s", resp.StatusCode, string(bodyBytes)))
 		}
 
-		// Parse the response
-		var result registryAPIResponse
-		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-			return retry.NonRetryableError(fmt.Errorf("error decoding response body: %w", err))
-		}
-
-		if result.ID == "" {
-			return retry.NonRetryableError(fmt.Errorf("API response missing required ID field"))
-		}
-
-		mapRegistryResponseToModel(&result, state)
-
+		// A 2xx means the POST succeeded. Never retry it to recover a broken response.
+		responseErr = json.NewDecoder(resp.Body).Decode(&result)
 		return nil
 	})
 	if err != nil {
@@ -238,8 +230,80 @@ func (p *registryResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	// Make sure to save state properly including the UUID
+	if responseErr != nil {
+		// A decoder can populate some fields before returning an error.
+		result = registryAPIResponse{}
+	} else if result.ID == "" || result.GraphQLID == "" || result.Slug == "" {
+		responseErr = fmt.Errorf("missing registry ID or slug")
+	}
+	if responseErr != nil {
+		readCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		result, err = p.readCreatedRegistry(readCtx, registriesPath, state, result)
+		if err != nil {
+			detail := fmt.Sprintf("Buildkite accepted the create for registry %q but returned an incomplete response (%s). The provider could not read the registry: %s.", state.Name.ValueString(), responseErr, err)
+			if result.Slug != "" {
+				// Keep the teams sent on create: a refresh returns all teams with access,
+				// and Terraform cannot change team_ids after creation.
+				partial := registryResourceModel{
+					Slug:      types.StringValue(result.Slug),
+					Name:      types.StringValue(result.Name),
+					Ecosystem: types.StringValue(result.Ecosystem),
+					TeamIDs:   state.TeamIDs,
+				}
+				resp.Diagnostics.Append(resp.State.Set(ctx, &partial)...)
+				detail += " Terraform will plan to replace the registry. Check it in Buildkite before applying again."
+			} else {
+				detail += " Check the registry in Buildkite and run terraform import <address> <slug> before applying again."
+			}
+			resp.Diagnostics.AddError("Unable to read created registry", detail)
+			return
+		}
+	}
+	mapRegistryResponseToModel(&result, state)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+// On error, return a slug only if it identifies the new registry. Both Read and Delete use it.
+func (p *registryResource) readCreatedRegistry(ctx context.Context, registriesPath string, plan *registryResourceModel, created registryAPIResponse) (registryAPIResponse, error) {
+	var candidates []registryAPIResponse
+	if created.Slug != "" {
+		var registry registryAPIResponse
+		if err := p.client.makeRequest(ctx, http.MethodGet, registriesPath+"/"+created.Slug, nil, &registry); err != nil {
+			if created.Name == plan.Name.ValueString() && created.Ecosystem == plan.Ecosystem.ValueString() {
+				return created, err
+			}
+			return registryAPIResponse{}, err
+		}
+		candidates = []registryAPIResponse{registry}
+	} else {
+		// Names are unique within an organization, but the API generates the slug.
+		var err error
+		candidates, err = getAllPages[registryAPIResponse](ctx, p.client, registriesPath)
+		if err != nil {
+			return registryAPIResponse{}, err
+		}
+	}
+	var match registryAPIResponse
+	for _, candidate := range candidates {
+		if candidate.Name != plan.Name.ValueString() || candidate.Ecosystem != plan.Ecosystem.ValueString() {
+			continue
+		}
+		if match.Slug != "" || candidate.Slug == "" ||
+			(created.Slug != "" && created.Slug != candidate.Slug) ||
+			(created.ID != "" && created.ID != candidate.ID) ||
+			(created.GraphQLID != "" && created.GraphQLID != candidate.GraphQLID) {
+			return registryAPIResponse{}, fmt.Errorf("conflicting registry identities")
+		}
+		match = candidate
+	}
+	if match.Slug == "" {
+		return registryAPIResponse{}, fmt.Errorf("no matching registry found")
+	}
+	if match.ID == "" || match.GraphQLID == "" {
+		return match, fmt.Errorf("registry is missing an ID")
+	}
+	return match, nil
 }
 
 // Implementation for Read function with team_ids handling
