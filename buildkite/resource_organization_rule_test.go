@@ -25,12 +25,15 @@ func TestOrganizationRuleCreateRecovery(t *testing.T) {
 	const slugs = `{"source_pipeline":"from","target_pipeline":"to"}`
 	const uuids = `{"source_pipeline": "` + source + `", "target_pipeline": "` + target + `"}`
 	const document = `{"value":{"source_pipeline":"` + source + `","target_pipeline":"` + target + `"}}`
+	const apiValue = `{"source_pipeline":"` + source + `","target_pipeline":"` + target + `"}`
 	for _, tc := range []struct {
 		name, document, value string
-		wantErr               bool
+		wantErr, sourceGone   bool
+		wantRefreshedValue    string
 	}{
-		{"source available only in document", document, slugs, false},
-		{"source confirmed only on refresh", `{}`, uuids, true},
+		{"source recovered on create", document, slugs, false, false, slugs},
+		{"missing source forces slug resolution", document, slugs, false, true, apiValue},
+		{"source confirmed only on refresh", `{}`, uuids, true, true, uuids},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rule := map[string]any{
@@ -43,6 +46,9 @@ func TestOrganizationRuleCreateRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			rule["document"] = document
+			if !tc.sourceGone {
+				rule["source"] = map[string]string{"__typename": "Pipeline", "uuid": source}
+			}
 			refreshed, err := json.Marshal(rule)
 			if err != nil {
 				t.Fatal(err)
@@ -83,8 +89,8 @@ func TestOrganizationRuleCreateRecovery(t *testing.T) {
 			if diags := read.State.Get(ctx, &got); diags.HasError() {
 				t.Fatal(diags)
 			}
-			if read.Diagnostics.HasError() || got.SourceUUID.ValueString() != source || got.Value.ValueString() != tc.value {
-				t.Fatalf("refresh changed recovered rule: %v, %v", read.Diagnostics, read.State.Raw)
+			if read.Diagnostics.HasError() || got.SourceUUID.ValueString() != source || got.Value.ValueString() != tc.wantRefreshedValue {
+				t.Fatalf("unexpected refresh: %v, source %s, value %s", read.Diagnostics, got.SourceUUID, got.Value)
 			}
 		})
 	}

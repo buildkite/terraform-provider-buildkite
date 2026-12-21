@@ -184,6 +184,7 @@ func (or *organizationRuleResource) Create(ctx context.Context, req resource.Cre
 	// Keep the configured slug or UUID format. Read and Delete only need the rule ID,
 	// so record it even if the response cannot identify both pipelines.
 	state := organizationRuleState(rule, plan.Value.ValueString())
+	state.recoverPipelineUUIDs(rule.Document)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	if state.SourceUUID.IsNull() || state.TargetUUID.IsNull() {
 		resp.Diagnostics.AddError("Unable to obtain source/target UUIDs", fmt.Sprintf("Buildkite created rule %s but did not return both pipeline UUIDs.", rule.Id))
@@ -254,6 +255,7 @@ func (or *organizationRuleResource) Read(ctx context.Context, req resource.ReadR
 		if ruleValuesMatch(state, refreshed) {
 			refreshed.Value = state.Value
 		}
+		refreshed.recoverPipelineUUIDs(organizationRule.Document)
 
 		resp.Diagnostics.Append(resp.State.Set(ctx, &refreshed)...)
 	} else {
@@ -526,16 +528,14 @@ func ruleValuesMatch(state, refreshed organizationRuleResourceModel) bool {
 		return false
 	}
 
-	// After an incomplete create, a configured UUID can still be compared directly.
-	// A slug alone cannot establish that the pipeline is unchanged.
-	matches := func(prior, current types.String, key string) bool {
-		if current.IsNull() {
+	// A UUID can be compared directly with the rule document. A slug needs a
+	// live pipeline too: if it's gone, ModifyPlan must resolve the slug again.
+	matches := func(prior, live types.String, key string) bool {
+		uuid, ok := apiMap[key].(string)
+		if !ok || !isUUID(uuid) {
 			return false
 		}
-		if prior.IsNull() {
-			return stateMap[key] == current.ValueString()
-		}
-		return prior.Equal(current)
+		return stateMap[key] == uuid || (prior.Equal(live) && live.ValueString() == uuid)
 	}
 	if !matches(state.SourceUUID, refreshed.SourceUUID, "source_pipeline") || !matches(state.TargetUUID, refreshed.TargetUUID, "target_pipeline") {
 		return false
@@ -627,25 +627,29 @@ func organizationRuleState(rule OrganizationRuleFields, value string) organizati
 	if target, ok := rule.Target.(*OrganizationRuleFieldsTargetPipeline); ok && target.Uuid != "" {
 		state.TargetUUID = types.StringValue(target.Uuid)
 	}
-	// GraphQL can return null for a pipeline lookup. The rule document stores
-	// the UUIDs independently of those lookups, even for rules created with slugs.
-	if state.SourceUUID.IsNull() || state.TargetUUID.IsNull() {
-		var doc struct {
-			Value struct {
-				Source string `json:"source_pipeline"`
-				Target string `json:"target_pipeline"`
-			} `json:"value"`
-		}
-		if json.Unmarshal([]byte(rule.Document), &doc) == nil {
-			if state.SourceUUID.IsNull() && isUUID(doc.Value.Source) {
-				state.SourceUUID = types.StringValue(doc.Value.Source)
-			}
-			if state.TargetUUID.IsNull() && isUUID(doc.Value.Target) {
-				state.TargetUUID = types.StringValue(doc.Value.Target)
-			}
-		}
-	}
 	return state
+}
+
+// The rule document stores UUIDs independently of the nullable pipeline lookups.
+func (state *organizationRuleResourceModel) recoverPipelineUUIDs(document string) {
+	if !state.SourceUUID.IsNull() && !state.TargetUUID.IsNull() {
+		return
+	}
+	var doc struct {
+		Value struct {
+			Source string `json:"source_pipeline"`
+			Target string `json:"target_pipeline"`
+		} `json:"value"`
+	}
+	if json.Unmarshal([]byte(document), &doc) != nil {
+		return
+	}
+	if state.SourceUUID.IsNull() && isUUID(doc.Value.Source) {
+		state.SourceUUID = types.StringValue(doc.Value.Source)
+	}
+	if state.TargetUUID.IsNull() && isUUID(doc.Value.Target) {
+		state.TargetUUID = types.StringValue(doc.Value.Target)
+	}
 }
 
 func updateOrganizationRuleUpdateState(or *organizationRuleResourceModel, ruleUpdate updateOrganizationRuleResponse, sourceUUID, targetUUID, value string) {
