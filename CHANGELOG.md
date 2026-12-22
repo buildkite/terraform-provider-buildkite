@@ -5,6 +5,7 @@
 ### Features
 
 * Add `workload_identity` provider block (`client_id`, `oidc_token_file`, `scopes`, and `lifetime`) and `oauth_url` provider attribute to authenticate with Buildkite workload identity federation and renew short-lived API tokens before they expire. Inside a Buildkite job on `buildkite-agent` 4.23.0 or later, the provider requests tokens automatically via `buildkite-agent api request-token` when `oidc_token_file` is omitted; older agents and external CI runners can pass a pre-minted token via `oidc_token_file`.
+* Add the `buildkite_signed_pipeline_steps` resource, which signs pipeline steps with `aws_kms_key`, `gcp_kms_key`, or `jwks_file` during apply and keeps the signed steps in state. Plans no longer need signing permissions, and unchanged steps no longer show a new signature on every plan. To switch from the data source, change `data` to `resource` and remove `data.` from references; the pipeline updates once. The resource has no inline `jwks` attribute, so keys never reach state: use `aws_kms_key`, `gcp_kms_key`, or `jwks_file` instead.
 
 ### Changed
 
