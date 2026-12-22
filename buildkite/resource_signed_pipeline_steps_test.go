@@ -20,7 +20,6 @@ import (
 	"github.com/buildkite/go-pipeline"
 	"github.com/buildkite/go-pipeline/jwkutil"
 	"github.com/buildkite/go-pipeline/signature"
-	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
@@ -371,7 +370,7 @@ func TestAccBuildkiteSignedPipelineStepsResourceMigration(t *testing.T) {
 	if err := os.WriteFile(keyFile, privateJWKS, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	pipelineName := acctest.RandString(12)
+	pipelineName := testAccResourceName()
 	config := func(kind, reference string) string {
 		return fmt.Sprintf(`
 %[1]s "buildkite_signed_pipeline_steps" "ci" {
