@@ -79,12 +79,15 @@ func (s *signedPipelineStepsDataSource) Schema(
 				Note that the ES512 and PS512 signature algorithms are nondeterministic. The
 				signature changes on each run. A pipeline that uses these steps shows a diff
 				on each plan.
+				To sign only during apply and keep the signature until the inputs change, use the
+				%s resource instead.
 
 				ML-DSA keys aren't supported for signing yet. The Buildkite agent doesn't sign
 				with them either.
 			`,
 			"`jwks`", "`jwks_file`", "`aws_kms_key`", "`gcp_kms_key`",
 			"`buildkite_pipeline`",
+			"[`buildkite_signed_pipeline_steps`](/docs/resources/signed_pipeline_steps)",
 		),
 		Attributes: map[string]schema.Attribute{
 			"unsigned_steps": schema.StringAttribute{

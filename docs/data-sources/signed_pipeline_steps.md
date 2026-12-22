@@ -16,6 +16,8 @@ description: |-
   Note that the ES512 and PS512 signature algorithms are nondeterministic. The
   signature changes on each run. A pipeline that uses these steps shows a diff
   on each plan.
+  To sign only during apply and keep the signature until the inputs change, use the
+  buildkite_signed_pipeline_steps resource instead.
   ML-DSA keys aren't supported for signing yet. The Buildkite agent doesn't sign
   with them either.
 ---
@@ -39,6 +41,8 @@ weakened the 256-bit elliptic curve it uses.
 Note that the ES512 and PS512 signature algorithms are nondeterministic. The
 signature changes on each run. A pipeline that uses these steps shows a diff
 on each plan.
+To sign only during apply and keep the signature until the inputs change, use the
+[`buildkite_signed_pipeline_steps`](/docs/resources/signed_pipeline_steps) resource instead.
 
 ML-DSA keys aren't supported for signing yet. The Buildkite agent doesn't sign
 with them either.

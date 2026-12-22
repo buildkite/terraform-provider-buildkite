@@ -201,6 +201,7 @@ func (tf *terraformProvider) Resources(context.Context) []func() resource.Resour
 		newPortalResource,
 		newRegistryResource,
 		newReleaseResourceResource,
+		newSignedPipelineStepsResource,
 		newTeamMemberResource,
 		newTeamRegistryResource,
 		newTeamResource,
