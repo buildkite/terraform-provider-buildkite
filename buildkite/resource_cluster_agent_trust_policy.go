@@ -108,6 +108,20 @@ func (*clusterAgentTrustPolicyResource) ValidateConfig(ctx context.Context, req 
 		return
 	}
 
+	for _, attribute := range []struct {
+		name  string
+		value types.String
+	}{
+		{name: "oidc_claim_conditions", value: config.OIDCClaimConditions},
+		{name: "allowed_ip_addresses", value: config.AllowedIPAddresses},
+	} {
+		value := attribute.value.ValueString()
+		if value != "" && strings.TrimSpace(value) == "" {
+			resp.Diagnostics.AddAttributeError(path.Root(attribute.name), "Invalid optional restriction",
+				fmt.Sprintf("%s must not contain only whitespace. Omit the attribute or use an empty string to clear the restriction.", attribute.name))
+		}
+	}
+
 	subject := config.OIDCSubject.ValueString()
 	if !config.OIDCSubject.IsUnknown() && (strings.TrimSpace(strings.ReplaceAll(subject, "*", "")) == "" || strings.ContainsAny(subject, `?{}[\`)) {
 		resp.Diagnostics.AddAttributeError(path.Root("oidc_subject"), "Invalid OIDC subject", "Include at least one non-whitespace literal character and use only * as a wildcard.")
