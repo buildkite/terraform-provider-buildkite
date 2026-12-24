@@ -617,6 +617,20 @@ func (e *apiError) Error() string {
 // still answers for a request that ran out of time part way through the retry schedule.
 func (e *apiError) Unwrap() error { return e.Err }
 
+func apiValidationErrorDetail(err error) string {
+	var apiErr *apiError
+	var validation struct {
+		Message string `json:"message"`
+	}
+
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity &&
+		json.Unmarshal([]byte(apiErr.Body), &validation) == nil && validation.Message != "" {
+		return fmt.Sprintf("%s: %s", err, validation.Message)
+	}
+
+	return err.Error()
+}
+
 // isAPIStatus reports whether err describes a REST response carrying the given status.
 func isAPIStatus(err error, status int) bool {
 	var apiErr *apiError

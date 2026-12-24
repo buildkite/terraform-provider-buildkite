@@ -148,6 +148,7 @@ func userAgent(providerName, providerVersion, tfVersion string) string {
 func (*terraformProvider) DataSources(context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		newClusterAgentImageDatasource,
+		newClusterAgentTrustPolicyDatasource,
 		newClusterDatasource,
 		newClusterNetworkRangesDatasource,
 		newClustersDatasource,
@@ -179,6 +180,7 @@ func (tf *terraformProvider) Resources(context.Context) []func() resource.Resour
 		newAgentTokenResource,
 		newClusterAgentImageResource,
 		newClusterAgentTokenResource,
+		newClusterAgentTrustPolicyResource,
 		newClusterCacheRegistryResource,
 		newClusterMaintainerResource,
 		newClusterQueueResource,
