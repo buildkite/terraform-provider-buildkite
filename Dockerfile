@@ -30,4 +30,4 @@ RUN set -eu; \
 
 # Preserve the default image's snapshot/release tooling for existing callers.
 FROM base AS release
-COPY --from=goreleaser/goreleaser:v2.20.6@sha256:c936fa7223dad39e2f0dfee643bfc14d14a55acc96ae8a7bc68f02633e24a223 /usr/bin/goreleaser /usr/local/bin/goreleaser
+COPY --from=goreleaser/goreleaser:v2.20.7@sha256:c489b310547c51db587a9dee3650d5129b5a63ba10c11d61b96ec30e7d1b96e6 /usr/bin/goreleaser /usr/local/bin/goreleaser
