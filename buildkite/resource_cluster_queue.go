@@ -396,6 +396,21 @@ func (cq *clusterQueueResource) Create(ctx context.Context, req resource.CreateR
 		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	}()
 
+	// GraphQL API does not allow Cluster Queue to be created with Dispatch Paused
+	// so Pause Dispatch after creation if required. This goes before the affinity update, as the pause
+	// does in Update, so that a failure there leaves the queue paused rather than dispatching jobs.
+	if plan.DispatchPaused.ValueBool() {
+		log.Printf("Pausing dispatch on cluster queue with key %s", plan.Key.ValueString())
+		pauseCtx, cancel := mutationContext(ctx, timeout)
+		defer cancel()
+
+		err = cq.pauseDispatch(pauseCtx, state, &resp.Diagnostics)
+		if err != nil {
+			return
+		}
+		state.DispatchPaused = types.BoolValue(true)
+	}
+
 	desiredAffinity := RetryAgentAffinityPreferWarmest
 	if !plan.RetryAgentAffinity.IsNull() && !plan.RetryAgentAffinity.IsUnknown() {
 		desiredAffinity = plan.RetryAgentAffinity.ValueString()
@@ -414,20 +429,6 @@ func (cq *clusterQueueResource) Create(ctx context.Context, req resource.CreateR
 			return
 		}
 		state.RetryAgentAffinity = types.StringValue(desiredAffinity)
-	}
-
-	// GraphQL API does not allow Cluster Queue to be created with Dispatch Paused
-	// so Pause Dispatch after creation if required
-	if plan.DispatchPaused.ValueBool() {
-		log.Printf("Pausing dispatch on cluster queue with key %s", plan.Key.ValueString())
-		pauseCtx, cancel := mutationContext(ctx, timeout)
-		defer cancel()
-
-		err = cq.pauseDispatch(pauseCtx, state, &resp.Diagnostics)
-		if err != nil {
-			return
-		}
-		state.DispatchPaused = types.BoolValue(true)
 	}
 }
 

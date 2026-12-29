@@ -5,10 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1218,5 +1221,82 @@ func TestClusterQueueUpdateSendsUseGithubAppTokenOnlyWhenItChanges(t *testing.T)
 				t.Errorf("Persisted use_github_app_token = %t, want %t from the response", got, testCase.responseHasToken)
 			}
 		})
+	}
+}
+
+// A queue is created dispatching, so a plan that asks for it paused depends on the pause that follows.
+// Setting retry_agent_affinity can fail in between, and used to end Create before the pause was sent,
+// leaving a queue that was asked for paused running jobs until the next apply.
+func TestClusterQueueCreatePausesDispatchWhenTheAffinityUpdateFails(t *testing.T) {
+	t.Parallel()
+
+	var pauses atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("failed to read request body: %v", err)
+		}
+
+		// Answered by what was asked rather than by order, so the test does not depend on which of the
+		// two calls after the create goes first.
+		response := `{"data":{"clusterQueueCreate":{"clusterQueue":{
+			"id": "queue-id",
+			"uuid": "queue-uuid",
+			"key": "a-queue",
+			"cluster": {"id": "cluster-id", "uuid": "cluster-uuid"}
+		}}}}`
+		switch {
+		case r.Method == http.MethodPatch:
+			w.WriteHeader(http.StatusInternalServerError)
+			response = `{"message":"affinity update exploded"}`
+		case strings.Contains(string(body), "clusterQueuePauseDispatch"):
+			pauses.Add(1)
+			response = `{"data":{"clusterQueuePauseDispatch":{"clientMutationId":""}}}`
+		}
+		if _, err := w.Write([]byte(response)); err != nil {
+			t.Errorf("failed to write response: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	client := newRetryTestClient(t, server.URL, 0, time.Millisecond)
+	orgID := "organization-id"
+	client.organizationId = &orgID
+	cq := &clusterQueueResource{client: client}
+
+	ctx := t.Context()
+	sch := resourceSchema(ctx, t, cq)
+
+	planned := nullObjectWith(ctx, t, sch.Type(), map[string]tftypes.Value{
+		"cluster_id":           tftypes.NewValue(tftypes.String, "cluster-id"),
+		"key":                  tftypes.NewValue(tftypes.String, "a-queue"),
+		"retry_agent_affinity": tftypes.NewValue(tftypes.String, RetryAgentAffinityPreferDifferent),
+		"dispatch_paused":      tftypes.NewValue(tftypes.Bool, true),
+	})
+
+	req := fwresource.CreateRequest{
+		Plan:   tfsdk.Plan{Schema: sch, Raw: planned},
+		Config: tfsdk.Config{Schema: sch, Raw: planned},
+	}
+	resp := fwresource.CreateResponse{State: tfsdk.State{Schema: sch, Raw: tftypes.NewValue(sch.Type().TerraformType(ctx), nil)}}
+
+	cq.Create(ctx, req, &resp)
+
+	if !diagnosticsContain(resp.Diagnostics, "Unable to set retry_agent_affinity") {
+		t.Fatalf("Create() diagnostics = %v, want the affinity failure reported", resp.Diagnostics)
+	}
+	if got := pauses.Load(); got != 1 {
+		t.Errorf("Sent %d pause requests, want 1: the plan asked for the queue to be paused", got)
+	}
+
+	var persisted clusterQueueResourceModel
+	if diags := resp.State.Get(ctx, &persisted); diags.HasError() {
+		t.Fatalf("Reading the persisted state = %v", diags)
+	}
+	if !persisted.DispatchPaused.ValueBool() {
+		t.Error("Persisted dispatch_paused = false, want true: the pause applied before the affinity update failed")
+	}
+	if got := persisted.RetryAgentAffinity.ValueString(); got != RetryAgentAffinityPreferWarmest {
+		t.Errorf("Persisted retry_agent_affinity = %q, want %q: the PATCH failed, so the queue is still on the API default", got, RetryAgentAffinityPreferWarmest)
 	}
 }
