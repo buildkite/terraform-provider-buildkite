@@ -15,6 +15,7 @@
 ### Fixed
 
 * `buildkite_pipeline_webhook`, `buildkite_organization_rule`, and `buildkite_registry` now recover missing details after a successful create so Terraform can track the resource instead of planning to create it again. If the provider can't identify a new registry, it explains how to import it.
+* `buildkite_cluster_queue` now pauses dispatch on a new queue before setting `retry_agent_affinity`. If the affinity update fails, a queue created with `dispatch_paused = true` stays paused instead of dispatching jobs.
 
 ## [1.54.0](https://github.com/buildkite/terraform-provider-buildkite/compare/v1.53.0...v1.54.0)
 
